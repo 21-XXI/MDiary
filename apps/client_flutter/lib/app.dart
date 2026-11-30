@@ -15,7 +15,8 @@ class MDiaryApp extends StatelessWidget {
     return AppScope(
       state: state,
       child: ListenableBuilder(
-        listenable: state,
+        // 只监听外观：输入/保存/搜索等高频 notify 不重建 MaterialApp 整树。
+        listenable: state.appearance,
         builder: (context, _) {
           final fontFamily = state.uiFont.isEmpty ? null : state.uiFont;
           return MaterialApp(

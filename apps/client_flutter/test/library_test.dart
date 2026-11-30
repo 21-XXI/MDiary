@@ -271,6 +271,17 @@ void main() {
     }
   }, skip: skip);
 
+  test('切换库后外观设置读写新库，不持有旧连接', () async {
+    state.setEditorFontSize(22);
+    final emptyDir = p.join(sandbox.path, '库-外观');
+    await state.switchLibrary(emptyDir);
+    expect(state.editorFontSize, 16, reason: '新库无设置，回默认');
+    state.setEditorFontSize(24);
+    expect(state.metaRepo.getInt('editor_font_size'), 24);
+    await state.switchLibrary(p.join(root.path, 'db'));
+    expect(state.editorFontSize, 22, reason: '旧库的设置还在');
+  }, skip: skip);
+
   test('切换库后 RAG 索引跟随新库，不残留旧库连接', () async {
     await state.selectDay(DateTime(2026, 11, 1));
     state.draftChanged(title: '甲', body: '正文', immediate: true);

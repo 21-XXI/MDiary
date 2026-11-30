@@ -162,6 +162,13 @@ class RagService {
     void Function(IndexProgress progress)? onProgress,
   }) => indexer.run(force: force, onProgress: onProgress);
 
+  /// 单条目重索引（含其附件）：保存子笔记等局部变更后用，避免整库扫描。
+  Future<IndexReport> reindexEntry(
+    String entryId, {
+    bool force = false,
+    void Function(IndexProgress progress)? onProgress,
+  }) => indexer.runForEntry(entryId, force: force, onProgress: onProgress);
+
   RagStats stats() {
     final chunks = database.chunkCount();
     final model = database.meta('embed_model') ?? '';

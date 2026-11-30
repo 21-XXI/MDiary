@@ -39,6 +39,7 @@ import '../data/markdown_io.dart';
 import '../data/meta_repository.dart';
 import '../data/models.dart';
 import '../data/tag_repository.dart';
+import 'appearance.dart';
 
 enum SaveStatus { idle, dirty, saving, saved, error }
 
@@ -157,6 +158,7 @@ class AppState extends ChangeNotifier {
     _ragSettings = _ragSettingsStore.load();
     _modelRegistry = _modelRegistryStore.load();
     _agentConfig = _agentConfigStore.load();
+    appearance = AppearanceSettings();
     if (_modelRegistry.isEmpty) {
       _modelRegistry = ModelRegistry.migration(_ragSettings);
       _modelRegistryStore.save(_modelRegistry);
@@ -166,6 +168,9 @@ class AppState extends ChangeNotifier {
   AppDatabase db;
   EntryRepository entryRepo;
   AttachmentRepository attachmentRepo;
+
+  /// 外观独立 notifier：MaterialApp 只监听它，高频 notify 不重建整树。
+  late final AppearanceSettings appearance;
   MetaRepository metaRepo;
   TagRepository tagRepo;
   AttachmentStore store;
@@ -251,7 +256,7 @@ class AppState extends ChangeNotifier {
     // 编辑会生成新 blob，旧 blob 不再被引用：顺手清理。
     attachmentRepo.deleteUnreferencedBlobs();
     await refresh();
-    _scheduleRagReindex();
+    _scheduleRagReindex(entry.id);
     return attachment;
   }
 
@@ -274,12 +279,12 @@ class AppState extends ChangeNotifier {
 
   Timer? _ragReindexTimer;
 
-  /// 保存子笔记后防抖重建索引，避免连续编辑反复全量扫描。
-  void _scheduleRagReindex() {
+  /// 保存子笔记后防抖重索引**该条目及其附件**，避免连续编辑反复整库扫描。
+  void _scheduleRagReindex(String entryId) {
     _ragReindexTimer?.cancel();
     _ragReindexTimer = Timer(const Duration(seconds: 5), () async {
       try {
-        await rag.reindex();
+        await rag.reindexEntry(entryId);
       } on Object {
         // 模型不可用或索引库未就绪：下次每日任务会补
       }
@@ -655,10 +660,6 @@ class AppState extends ChangeNotifier {
   int _trashCount = 0;
   Map<String, int> _attachmentCounts = const <String, int>{};
   Map<String, List<String>> _tagsByEntry = const <String, List<String>>{};
-  ThemeMode _themeMode = ThemeMode.system;
-  double _editorFontSize = 16;
-  String _uiFont = '';
-  String _editorFont = 'Cascadia Mono';
   Map<String, String> _emojiCustom = const <String, String>{};
 
   DateTime _selectedDate = DateTime.now();
@@ -739,14 +740,14 @@ class AppState extends ChangeNotifier {
   }
   bool get loading => _loading;
   int get trashCount => _trashCount;
-  ThemeMode get themeMode => _themeMode;
-  double get editorFontSize => _editorFontSize;
+  ThemeMode get themeMode => appearance.themeMode;
+  double get editorFontSize => appearance.editorFontSize;
 
   /// 界面字体（空 = 系统默认回落链）。
-  String get uiFont => _uiFont;
+  String get uiFont => appearance.uiFont;
 
   /// 编辑器等宽字体。
-  String get editorFont => _editorFont;
+  String get editorFont => appearance.editorFont;
 
   /// 用户自定义/覆盖的表情短代码。
   Map<String, String> get emojiCustom => _emojiCustom;
@@ -825,15 +826,7 @@ class AppState extends ChangeNotifier {
       deviceId = newDeviceId();
       metaRepo.set('device_id', deviceId);
     }
-    _themeMode = switch (metaRepo.get('theme_mode')) {
-      'light' => ThemeMode.light,
-      'dark' => ThemeMode.dark,
-      _ => ThemeMode.system,
-    };
-    _editorFontSize = ((metaRepo.getInt('editor_font_size') ?? 16).toDouble())
-        .clamp(12, 28);
-    _uiFont = metaRepo.get('ui_font') ?? '';
-    _editorFont = metaRepo.get('editor_font') ?? 'Cascadia Mono';
+    appearance.load(metaRepo);
     _emojiCustom = _readEmojiCustom();
     _recentQueries = _readRecentQueries();
     _loading = false;
@@ -2023,7 +2016,7 @@ class AppState extends ChangeNotifier {
   // ───────────────────────────── 设置 ─────────────────────────────
 
   void setThemeMode(ThemeMode mode) {
-    _themeMode = mode;
+    appearance.setThemeMode(mode);
     metaRepo.set('theme_mode', switch (mode) {
       ThemeMode.light => 'light',
       ThemeMode.dark => 'dark',
@@ -2078,20 +2071,20 @@ class AppState extends ChangeNotifier {
   }
 
   void setUiFont(String font) {
-    _uiFont = font.trim();
-    metaRepo.set('ui_font', _uiFont);
+    appearance.setUiFont(font);
+    metaRepo.set('ui_font', appearance.uiFont);
     notifyListeners();
   }
 
   void setEditorFont(String font) {
-    _editorFont = font.trim().isEmpty ? 'Cascadia Mono' : font.trim();
-    metaRepo.set('editor_font', _editorFont);
+    appearance.setEditorFont(font);
+    metaRepo.set('editor_font', appearance.editorFont);
     notifyListeners();
   }
 
   void setEditorFontSize(double size) {
-    _editorFontSize = size.clamp(12, 28);
-    metaRepo.set('editor_font_size', _editorFontSize.round().toString());
+    appearance.setEditorFontSize(size);
+    metaRepo.set('editor_font_size', appearance.editorFontSize.round().toString());
     notifyListeners();
   }
 
@@ -2102,6 +2095,7 @@ class AppState extends ChangeNotifier {
     _rag = null;
     _searchDebounce?.cancel();
     _saveDebounce?.cancel();
+    appearance.dispose();
     super.dispose();
   }
 }

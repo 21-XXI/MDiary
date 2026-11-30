@@ -1,6 +1,7 @@
 @TestOn('windows')
 library;
 
+import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:io';
 import 'dart:typed_data';
@@ -183,6 +184,52 @@ void main() {
     final report = await other.reindex();
     expect(report.rebuilt, isTrue);
     expect(other.stats().dimension, 128);
+  }, skip: skip);
+
+  test('单条目重索引：只动目标条目，其余条目指纹不变', () async {
+    final a = entries.create(
+      deviceId: 'd',
+      date: DateTime(2026, 11, 1),
+      title: '甲',
+      body: '甲的旧正文。',
+    );
+    final b = entries.create(
+      deviceId: 'd',
+      date: DateTime(2026, 11, 2),
+      title: '乙',
+      body: '乙的正文不动。',
+    );
+    final bytes = Uint8List.fromList(utf8.encode('笔记内容 v1'));
+    final blob = await store.storeBytes(bytes, 'note.md');
+    attachments.insert(
+      entryId: a.id,
+      sha256: blob.sha256,
+      filename: 'note.md',
+      mime: 'text/markdown',
+      sizeBytes: bytes.length,
+    );
+
+    final svc = openWith(HashingEmbedder(dimension: 32));
+    await svc.reindex();
+    final bHashBefore = svc.database.entryHash(b.id);
+
+    entries.saveContent(a.id, body: '甲的新正文，提到西湖。');
+    final report = await svc.reindexEntry(a.id);
+    expect(report.entriesIndexed, 1);
+    expect(report.entriesSkipped, 0);
+    expect(report.attachmentsSkipped, 1, reason: '附件没变应跳过');
+    expect(svc.database.entryHash(b.id), bHashBefore, reason: '乙不被触碰');
+    final hits = await svc.search('西湖');
+    expect(hits.any((h) => h.entryId == a.id), isTrue);
+
+    final skipReport = await svc.reindexEntry(b.id);
+    expect(skipReport.entriesSkipped, 1);
+    expect(skipReport.chunksWritten, 0);
+
+    entries.softDelete(b.id);
+    final deletedReport = await svc.reindexEntry(b.id);
+    expect(deletedReport.entriesIndexed, 0);
+    expect(deletedReport.entriesSkipped, 0);
   }, skip: skip);
 
   test('统计信息包含模型、维度与切片数', () async {

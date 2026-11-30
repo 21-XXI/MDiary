@@ -51,6 +51,8 @@ apps/client_flutter/
     state/
       app_state.dart          ChangeNotifier：列表/选中/自动保存调度 + 库管理 + 模型注册表
                               + Agent 配置 + RAG 服务与 jobs 的持有者（组装根注入，测试可 override）
+      appearance.dart         外观独立 ChangeNotifier（主题/字体/字号）：MaterialApp 只监听它，
+                              输入等高频 notify 不重建整树；纯值 notifier，持久化在 AppState
       app_scope.dart          InheritedNotifier，页面经 AppScope.of(context) 取 AppState
     features/                 页面（只通过仓储/服务触达数据）
       home_page.dart          双栏：月历+列表 / 编辑区；导航 4 常用 +「更多」菜单；快捷键
@@ -369,10 +371,13 @@ open_filex / path_provider——用内置能力与 runner 原生实现覆盖。
 ## 11. 已知技术债与演进切面
 
 **技术债（按影响排序）**
-1. `AppState` 集中化：列表/选中/库管理/模型注册/agent 配置/RAG jobs 全在一个 ChangeNotifier，
-   `app.dart` 的 ListenableBuilder 每次 notify 重建整个 MaterialApp；页面与功能继续增多后
-   rebuild 范围与可测试性恶化。**v3.0 动同步队列前建议先拆**（库管理 / 模型设置 / RAG 各独立 notifier）。
-2. 附加笔记保存触发**整库增量重建**（v2.8 已知限制）：应改为单条目重索引。
+1. `AppState` 集中化：列表/选中/库管理/模型注册/agent 配置/RAG jobs 仍在一个 ChangeNotifier。
+   **已修第一步（2026-11-30）**：外观拆为独立 `AppearanceSettings`，MaterialApp 只监听它，
+   输入/保存/搜索的高频 notify 不再重建整树。剩余拆分（库管理 / 模型设置 / RAG 各独立
+   notifier）留待 v3.0 动同步队列前做。
+2. ~~附加笔记保存触发整库增量重建~~ **已修（2026-11-30）**：`SemanticIndexer.runForEntry` /
+   `RagService.reindexEntry` 单条目（含其附件）重索引；保存子笔记 5 秒防抖后只扫该条目；
+   向量模型变化时回退整库重建。
 3. 向量检索暴力全扫（§6.2）：量级触发换 sqlite-vec。
 4. 平台通道全部 Windows-only（§7）：v3.0 移植成本集中在这里。
 5. 文档滞后已清（2026-11-30）：user-guide.md 重写至 v2.8.3（v1.0 旧版在 `_archive/`）；
