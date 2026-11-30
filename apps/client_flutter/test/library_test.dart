@@ -65,6 +65,7 @@ void main() {
   });
 
   tearDown(() {
+    state.dispose();
     state.db.dispose();
     if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
   });
@@ -227,9 +228,39 @@ void main() {
 
     await expectLater(
       state.switchLibrary(broken.path),
-      throwsA(isA<DataRootMigrationException>()),
+      throwsA(
+        isA<DataRootMigrationException>().having(
+          (e) => e.message,
+          'message',
+          contains(p.canonicalize(broken.path)),
+        ),
+      ),
     );
     expect(p.equals(AppPaths.libraryDir, p.join(root.path, 'db')), isTrue);
+    // 失败必须留现场：日志里有目标路径，供用户报障时定位。
+    final log = File(p.join(root.path, 'logs', 'error.log'));
+    expect(log.existsSync(), isTrue);
+    expect(log.readAsStringSync(), contains('切换库失败'));
+  }, skip: skip);
+
+  test('切换库后 RAG 索引跟随新库，不残留旧库连接', () async {
+    await state.selectDay(DateTime(2026, 11, 1));
+    state.draftChanged(title: '甲', body: '正文', immediate: true);
+    await state.flushNow();
+    final oldDir = AppPaths.libraryDir;
+    // 触发懒加载：索引开在旧库上。
+    expect(state.rag.libraryRoot, p.canonicalize(oldDir));
+
+    final emptyDir = p.join(sandbox.path, '库-李四');
+    await state.switchLibrary(emptyDir);
+    expect(state.rag.libraryRoot, p.canonicalize(emptyDir));
+    expect(
+      state.rag.database.path,
+      p.join(p.canonicalize(emptyDir), 'rag', 'index.sqlite'),
+    );
+
+    await state.switchLibrary(oldDir);
+    expect(state.rag.libraryRoot, p.canonicalize(oldDir));
   }, skip: skip);
 }
 

@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/app_logger.dart';
 import '../core/app_paths.dart';
 import '../core/clipboard_image.dart';
 import '../core/ids.dart';
@@ -1686,16 +1687,27 @@ class AppState extends ChangeNotifier {
     if (p.equals(normalized, p.canonicalize(oldDir))) {
       throw const DataRootMigrationException('这已经是当前库');
     }
+    void logFailure(Object error, [StackTrace? stack]) {
+      AppLogger(resolveLogFile(dataRootPath)).log(
+        'Library',
+        '切换库失败（目标：$normalized）：$error',
+        stack,
+      );
+    }
+
     final target = File(AppPaths.libraryDatabaseFileIn(normalized));
     if (target.existsSync()) {
       final info = AppDatabase.inspect(target.path);
       if (!info.ok) {
-        throw DataRootMigrationException('这个库不可用：${info.integrity}');
+        final message = '这个库不可用（$normalized）：${info.integrity}';
+        logFailure(message);
+        throw DataRootMigrationException(message);
       }
       if (info.version > AppDatabase.schemaVersion) {
-        throw DataRootMigrationException(
-          '这个库来自更新的版本（schema v${info.version}）',
-        );
+        final message =
+            '这个库来自更新的版本（$normalized，schema v${info.version}）';
+        logFailure(message);
+        throw DataRootMigrationException(message);
       }
     }
     Directory(normalized).createSync(recursive: true);
@@ -1703,6 +1715,11 @@ class AppState extends ChangeNotifier {
     await flushNow();
     _saveDebounce?.cancel();
     _searchDebounce?.cancel();
+    _ragReindexTimer?.cancel();
+    // 索引服务持有旧库仓储的引用：不关掉的话，切换后仍读旧索引、
+    // 甚至碰已 dispose 的连接。置空后由 rag getter 按新库懒重建。
+    _rag?.close();
+    _rag = null;
     db.checkpoint();
     db.dispose();
 
@@ -1714,8 +1731,10 @@ class AppState extends ChangeNotifier {
       opened = null;
       await store.backfillFromFiles();
       await bootstrap();
-    } catch (error) {
+    } catch (error, stack) {
       opened?.dispose();
+      // 切换失败必须留现场：目标路径 + 堆栈，否则只有一条横幅无从排查。
+      logFailure(error, stack);
       try {
         await AppPaths.adoptLibrary(oldDir);
       } on Object {
@@ -1726,7 +1745,9 @@ class AppState extends ChangeNotifier {
         AppDatabase.open(AppPaths.libraryDatabaseFileIn(oldDir)),
       );
       await bootstrap();
-      throw DataRootMigrationException('切换库失败，已回到原来的库：$error');
+      throw DataRootMigrationException(
+        '切换库失败（目标：$normalized），已回到原来的库：$error',
+      );
     }
   }
 
