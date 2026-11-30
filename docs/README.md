@@ -81,8 +81,9 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 
 ## 6. 当前状态与开发方向（2026-11-30 评估）
 
-**状态**：v2.8.2 已出包；HEAD 领先 tag：分词 notes 附件复制改写 + 边界修复 + **MCP server（只读 6 工具，
-2026-11-30 实现并接入本机 Qwen Code）**，均未发布。
+**状态**：v2.8.4 已出包（2026-11-30）：MCP server（只读 6 工具，接入本机 Qwen Code）+
+分词 notes 附件 + 边界修复 + **切换库健壮性修复**（用户报障 CANTOPEN 定案：瞬时/身份性
+创建拒绝；预检可写性 + 重试 + 留痕）。
 v1.1 backlog A/B 组已清；v2.x RAG 路线（索引/问答/日报/soul/蒸馏/分词/记忆/模型统一）已全部落地。
 
 **建议优先级**（详细论证见 architecture.md §11）：
