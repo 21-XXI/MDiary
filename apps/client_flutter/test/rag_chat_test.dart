@@ -137,4 +137,11 @@ class _StubAnswerer implements Answerer {
   }) async* {
     yield '回答：$question（${sources.length} 条来源）';
   }
+
+  @override
+  Stream<String> streamPrompt(String prompt) async* {
+    lastPrompt = prompt;
+    if (error != null) throw error!;
+    yield completion;
+  }
 }

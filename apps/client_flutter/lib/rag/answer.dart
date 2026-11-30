@@ -54,6 +54,9 @@ abstract class Answerer {
 
   /// 非流式补全：用于把追问改写成检索词（对话模式）。
   Future<String> complete(String prompt);
+
+  /// 流式补全任意提示词（记忆对话等不带检索来源的场景）。
+  Stream<String> streamPrompt(String prompt);
 }
 
 /// 本地 Ollama 的流式问答。
@@ -97,6 +100,13 @@ class OllamaAnswerer implements Answerer {
       maxSourceChars: maxSourceChars,
       history: history,
     );
+    yield* _streamChat(prompt);
+  }
+
+  @override
+  Stream<String> streamPrompt(String prompt) => _streamChat(prompt);
+
+  Stream<String> _streamChat(String prompt) async* {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       HttpClientResponse? response;
@@ -264,6 +274,11 @@ class FakeAnswerer implements Answerer {
 
   @override
   Future<String> complete(String prompt) async => '{"queries":["杭州"]}';
+
+  @override
+  Stream<String> streamPrompt(String prompt) async* {
+    yield await complete(prompt);
+  }
 
   @override
   Stream<String> streamAnswer({

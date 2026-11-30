@@ -92,6 +92,13 @@ class CloudAnswerer implements Answerer {
       sources: sources,
       history: history,
     );
+    yield* _streamChat(prompt);
+  }
+
+  @override
+  Stream<String> streamPrompt(String prompt) => _streamChat(prompt);
+
+  Stream<String> _streamChat(String prompt) async* {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       final request = await client.postUrl(config.chatUri);

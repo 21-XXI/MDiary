@@ -418,6 +418,12 @@ class AppState extends ChangeNotifier {
   }
   /// 只用蒸馏 skill 的记忆对话（不检索日记）；按库持久化。
   Future<MemoryMessage> askMemory(String question) async {
+    await streamMemory(question).drain<void>();
+    return MemoryChatStore(memoryChatPath).load().last;
+  }
+
+  /// 流式记忆对话：逐 chunk yield，结束后整条落库；失败不落半条回答。
+  Stream<String> streamMemory(String question) async* {
     if (!_agentConfig.allowReadSkill) {
       throw StateError('Agent 权限关闭：读取 skill');
     }
@@ -436,18 +442,51 @@ class AppState extends ChangeNotifier {
         createdAt: DateTime.now(),
       ),
     );
-    final answer = memoryCompleterOverride != null
-        ? await memoryCompleterOverride!(prompt)
-        : await completeForRole(ModelRole.memory, prompt);
-    final reply = MemoryMessage(
-      fromUser: false,
-      text: answer.trim(),
-      createdAt: DateTime.now(),
+    final buffer = StringBuffer();
+    final stream = memoryCompleterOverride != null
+        ? Stream<String>.value(await memoryCompleterOverride!(prompt))
+        : _streamForRole(ModelRole.memory, prompt);
+    await for (final chunk in stream) {
+      buffer.write(chunk);
+      yield chunk;
+    }
+    store.append(
+      MemoryMessage(
+        fromUser: false,
+        text: buffer.toString().trim(),
+        createdAt: DateTime.now(),
+      ),
     );
-    store.append(reply);
     _logAgent('memory', 1, true, skillMarkdown.isEmpty ? '普通对话（模型默认预设）' : question);
     notifyListeners();
-    return reply;
+  }
+
+  /// 按角色流式补全（记忆对话用）；与 completeForRole 同一套 profile 回退链。
+  Stream<String> _streamForRole(ModelRole role, String prompt) {
+    final profile = _modelRegistry.profileFor(role);
+    if (profile != null) {
+      if (profile.isCloud) {
+        final key = SecretStore.unprotect(profile.apiKeyCipher);
+        if (key != null && key.isNotEmpty) {
+          return CloudAnswerer(
+            CloudConfig(
+              baseUrl: profile.baseUrl,
+              model: profile.model,
+              apiKey: key,
+            ),
+          ).streamPrompt(prompt);
+        }
+      } else {
+        return OllamaAnswerer(
+          model: profile.model,
+          baseUrl: profile.baseUrl,
+        ).streamPrompt(prompt);
+      }
+    }
+    return OllamaAnswerer(
+      model: _ragSettings.generateModel,
+      baseUrl: _ragSettings.baseUrl,
+    ).streamPrompt(prompt);
   }
 
   void clearMemoryChat() {
@@ -1046,6 +1085,23 @@ class AppState extends ChangeNotifier {
 
   List<Attachment> attachmentsOf(String entryId) =>
       attachmentRepo.listByEntry(entryId);
+
+  /// 显式移除附件：删索引行 + 去掉正文引用 + 清理孤儿字节。
+  /// 同 sha 仍被其它条目引用时字节保留（内容寻址去重语义）。
+  Future<void> removeAttachment(Entry entry, Attachment attachment) async {
+    attachmentRepo.deleteById(attachment.id);
+    final fresh = entryRepo.findById(entry.id);
+    if (fresh != null) {
+      final ref = RegExp(
+        '(- )?!?\\[[^\\]\\n]*\\]\\(assets/${attachment.sha256}[^)\\n]*\\)\\n?',
+      );
+      final body = fresh.bodyMd.replaceAll(ref, '');
+      if (body != fresh.bodyMd) entryRepo.saveContent(entry.id, body: body);
+    }
+    attachmentRepo.deleteUnreferencedBlobs();
+    await refresh();
+    _scheduleRagReindex(entry.id);
+  }
 
   String? localPathOf(Attachment attachment) =>
       store.pathFor(attachment.sha256, normalizeExtension(attachment.filename));

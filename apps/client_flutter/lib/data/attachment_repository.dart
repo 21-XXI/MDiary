@@ -85,6 +85,10 @@ class AttachmentRepository {
     };
   }
 
+  void deleteById(String id) {
+    _raw.execute('DELETE FROM attachments WHERE id = ?', <Object?>[id]);
+  }
+
   void deleteByEntry(String entryId) {
     _raw.execute('DELETE FROM attachments WHERE entry_id = ?', <Object?>[
       entryId,

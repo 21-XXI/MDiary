@@ -108,6 +108,51 @@ void main() {
       expect(state.loadMemoryChat(), hasLength(2));
     });
 
+    test('streamMemory 逐 chunk yield，结束后整条落库', () async {
+      final chunks = <String>[];
+      await for (final chunk in state.streamMemory('你好')) {
+        chunks.add(chunk);
+      }
+      expect(chunks, <String>['我记得那次旅行。']);
+      expect(state.loadMemoryChat().last.text, '我记得那次旅行。');
+    });
+
+    test('streamMemory 失败：不落半条回答', () async {
+      final db = AppDatabase.inMemory();
+      final entries = EntryRepository(db);
+      final attachments = AttachmentRepository(db);
+      final store = AttachmentStore(
+        Directory(p.join(sandbox.path, 'att2')),
+        blobs: attachments,
+      );
+      final failing = AppState(
+        db: db,
+        entryRepo: entries,
+        attachmentRepo: attachments,
+        metaRepo: MetaRepository(db),
+        tagRepository: TagRepository(db),
+        store: store,
+        markdownIo: MarkdownIo(
+          entries: entries,
+          attachments: attachments,
+          store: store,
+          tags: TagRepository(db),
+        ),
+        filePicker: () async => null,
+        directoryPicker: (title) async => null,
+        dataRootPath: sandbox.path,
+        memoryCompleterOverride: (prompt) async => throw StateError('模型不可用'),
+      );
+      await failing.bootstrap();
+      await expectLater(
+        failing.streamMemory('你好').drain<void>(),
+        throwsA(isA<StateError>()),
+      );
+      expect(failing.loadMemoryChat().map((m) => m.fromUser), <bool>[true]);
+      failing.dispose();
+      db.dispose();
+    });
+
     test('生成 skill 后可对话，消息按库持久化', () async {
       final skillDir = Directory(
         p.join(sandbox.path, 'db', 'skill', 's1'),

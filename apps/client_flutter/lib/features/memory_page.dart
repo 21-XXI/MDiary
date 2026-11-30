@@ -20,6 +20,9 @@ class _MemoryPageState extends State<MemoryPage> {
   bool _busy = false;
   String? _error;
 
+  /// 流式回答的累计文本（非空时渲染一个进行中的气泡）。
+  String _pending = '';
+
   @override
   void initState() {
     super.initState();
@@ -69,13 +72,28 @@ class _MemoryPageState extends State<MemoryPage> {
     });
     _jumpToBottom();
     try {
-      final reply = await state.askMemory(question);
+      await for (final chunk in state.streamMemory(question)) {
+        if (!mounted) return;
+        setState(() => _pending += chunk);
+        _jumpToBottom();
+      }
       if (!mounted) return;
-      setState(() => _messages = <MemoryMessage>[..._messages, reply]);
+      final reply = MemoryMessage(
+        fromUser: false,
+        text: _pending.trim(),
+        createdAt: DateTime.now(),
+      );
+      setState(() {
+        _messages = <MemoryMessage>[..._messages, reply];
+        _pending = '';
+      });
       _jumpToBottom();
     } on Object catch (error) {
       if (!mounted) return;
-      setState(() => _error = '$error');
+      setState(() {
+        _error = '$error';
+        _pending = '';
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -152,7 +170,7 @@ class _MemoryPageState extends State<MemoryPage> {
             ),
           ),
           Expanded(
-            child: _messages.isEmpty
+            child: _messages.isEmpty && _pending.isEmpty
                 ? const EmptyState(
                     icon: Icons.forum_outlined,
                     title: '和「有记忆的自己」聊聊',
@@ -161,9 +179,15 @@ class _MemoryPageState extends State<MemoryPage> {
                 : ListView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                    itemCount: _messages.length,
+                    itemCount: _messages.length + (_pending.isEmpty ? 0 : 1),
                     itemBuilder: (context, index) {
-                      final message = _messages[index];
+                      final message = index < _messages.length
+                          ? _messages[index]
+                          : MemoryMessage(
+                              fromUser: false,
+                              text: '$_pending▌',
+                              createdAt: DateTime.now(),
+                            );
                       return Align(
                         alignment: message.fromUser
                             ? Alignment.centerRight
@@ -229,7 +253,9 @@ class _MemoryPageState extends State<MemoryPage> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.send, size: 18),
-                  label: Text(_busy ? '思考中…' : '发送'),
+                  label: Text(
+                    _busy ? (_pending.isEmpty ? '思考中…' : '回复中…') : '发送',
+                  ),
                 ),
               ],
             ),

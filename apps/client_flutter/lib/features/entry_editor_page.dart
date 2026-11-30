@@ -639,6 +639,40 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     );
   }
 
+  /// 附件条上的 ×：确认后移除索引行、正文引用与孤儿字节。
+  Future<void> _confirmRemoveAttachment(Attachment attachment) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('移除附件'),
+        content: Text(
+          '移除「${attachment.filename}」？会同时删除正文里的引用；'
+          '库内字节在没有其它日记引用时一并清理，不可恢复。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('移除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _state.flushNow();
+    await _state.removeAttachment(widget.entry, attachment);
+    if (!mounted) return;
+    setState(() {
+      _reloadAttachments();
+      _bodyController.text =
+          _state.entryRepo.findById(widget.entry.id)?.bodyMd ??
+          _bodyController.text;
+    });
+  }
+
   void _openAttachment(Attachment attachment, String? local) {
     if (attachment.filename.toLowerCase().endsWith('.md')) {
       _showNoteDialog(existing: attachment);
@@ -709,6 +743,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
               style: theme.textTheme.labelSmall,
             ),
             onPressed: () => _openAttachment(attachment, local),
+            onDeleted: () => _confirmRemoveAttachment(attachment),
             tooltip: missing ? '附件文件缺失' : '用系统默认程序打开',
           );
         },

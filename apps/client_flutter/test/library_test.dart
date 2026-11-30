@@ -271,6 +271,45 @@ void main() {
     }
   }, skip: skip);
 
+  test('removeAttachment：删行去引用清孤儿字节；共享 sha 字节保留', () async {
+    final entry = await state.selectDay(DateTime(2026, 11, 1));
+    final bytes = Uint8List.fromList(<int>[9, 9, 9]);
+    final blob = await state.store.storeBytes(bytes, 'pic.png');
+    final att = state.attachmentRepo.insert(
+      entryId: entry.id,
+      sha256: blob.sha256,
+      filename: 'pic.png',
+      mime: 'image/png',
+      sizeBytes: bytes.length,
+    );
+    state.draftChanged(
+      body: '前 ![pic.png](assets/${blob.sha256}.png) 后',
+      immediate: true,
+    );
+    await state.flushNow();
+    final other = await state.createEntry(date: DateTime(2026, 11, 2));
+    state.attachmentRepo.insert(
+      entryId: other.id,
+      sha256: blob.sha256,
+      filename: 'pic.png',
+      mime: 'image/png',
+      sizeBytes: bytes.length,
+    );
+    expect(state.attachmentRepo.blobCount(), 1);
+
+    await state.removeAttachment(entry, att);
+    expect(state.attachmentRepo.listByEntry(entry.id), isEmpty);
+    expect(
+      state.entryRepo.findById(entry.id)!.bodyMd,
+      isNot(contains('assets/')),
+    );
+    expect(state.attachmentRepo.blobCount(), 1, reason: '其它条目仍引用同 sha');
+
+    final otherAtt = state.attachmentRepo.listByEntry(other.id).single;
+    await state.removeAttachment(other, otherAtt);
+    expect(state.attachmentRepo.blobCount(), 0);
+  }, skip: skip);
+
   test('切换库后外观设置读写新库，不持有旧连接', () async {
     state.setEditorFontSize(22);
     final emptyDir = p.join(sandbox.path, '库-外观');
