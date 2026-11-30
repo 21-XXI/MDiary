@@ -27,12 +27,12 @@
 
 | 文档 | 内容 | 时效 |
 |---|---|---|
-| `rag.md` | 索引库结构、切片规则、增量指纹、混合检索（RRF）、CLI 用法 | ⚠️ 主体准确；头部「v2.4 已完成」「reports/soul 暂未生成」已过时（实际已生成） |
+| `rag.md` | 索引库结构、切片规则、增量指纹、混合检索（RRF）、CLI 用法 | ✅ 现行（2026-11-30 头部对齐 v2.8.2） |
 | `models.md` | 统一模型管理：models.json、五角色、迁移、DPAPI | ✅ 现行（v2.7） |
 | `agent.md` | 内置 agent 权限（agents.json）、运行日志、固定链路边界 | ✅ 现行（v2.7.1） |
-| `agent-integration.md` | skill 装进外部 agent（DSH/Claude）、CLI 工具面、**MCP 候选** | ✅ 现行 |
-| `memory.md` | 记忆对话：skill 人设、chat.jsonl、提示词规则 | ⚠️ 缺 v2.8.2 的预设选择/无 skill 回退 |
-| `skill.md` | 蒸馏：输入/产物/提示词要点 | ⚠️ 缺 v2.8「预览→确认」；「设置→RAG 模型」已并入「设置→模型」 |
+| `agent-integration.md` | skill 装进外部 agent（DSH/Claude）、CLI 工具面、**MCP server（§6，已实现）** | ✅ 现行 |
+| `memory.md` | 记忆对话：skill 人设、chat.jsonl、提示词规则 | ✅ 现行（2026-11-30 补 v2.8.2 预设选择/无 skill 回退） |
+| `skill.md` | 蒸馏：输入/产物/提示词要点 | ✅ 现行（2026-11-30 补 v2.8 预览→确认、统一模型管理） |
 | `segmenter.md` | 分词导入：流程、JSON 约定、限制 | ✅ 基本现行（含 2.8.1 notes） |
 | `bench-ollama.md` | 本机实测：qwen3:8b ~10.5 tok/s、bge-m3 ~5.5 切片/秒 | ✅ 数据有效（2026-11-06，换硬件需重测） |
 
@@ -80,15 +80,16 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 
 ## 6. 当前状态与开发方向（2026-11-30 评估）
 
-**状态**：v2.8.2 已出包；HEAD 领先 tag 两个提交（分词 notes 附件复制改写 + 边界修复），未发布。
+**状态**：v2.8.2 已出包；HEAD 领先 tag：分词 notes 附件复制改写 + 边界修复 + **MCP server（只读 6 工具，
+2026-11-30 实现并接入本机 Qwen Code）**，均未发布。
 v1.1 backlog A/B 组已清；v2.x RAG 路线（索引/问答/日报/soul/蒸馏/分词/记忆/模型统一）已全部落地。
 
 **建议优先级**（详细论证见 architecture.md §11）：
 
 | 优先级 | 方向 | 理由 |
 |---|---|---|
-| P0 | 发布 v2.8.3（消化 HEAD 两个提交）+ 补齐过时文档（user-guide 重写、rag/skill/memory 头部） | 让交付物与代码、文档一致 |
-| P1 | **MCP server**（search_diary / get_entry / get_soul / get_daily_report / ask_diary…） | CLI 已就绪、封装成本低；把 MDiary 接进任意通用 agent，是「skill 可配置 agent」路线的最高杠杆 |
+| P0 | 发布 v2.8.3（消化 HEAD：边界修复 + 分词附件 + MCP server）+ **重写 user-guide** | 让交付物与代码、文档一致 |
+| ✅ 已做 | MCP server（只读 6 工具，stdio CLI，接入本机 Qwen Code；2026-11-30） | ask_diary / 写入工具留作后续按需扩展 |
 | P1 | 性能债：附加笔记保存改单条目重索引；向量检索预留 sqlite-vec 替换点 | 大库体验的直接瓶颈 |
 | P2 | AppState 拆分（库管理/模型设置/RAG 独立 notifier）；记忆对话流式输出 | v3.0 同步队列切入前的结构健康 |
 | P2 | i18n（2.6 候选）、FTS5（>5000 篇触发） | 跨平台前置 / 量级触发 |

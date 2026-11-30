@@ -70,7 +70,7 @@ apps/client_flutter/
       markdown_extras.dart    数学公式（flutter_math_fork）、Mermaid 源码卡片、表情替换
       month_calendar.dart / emoji_picker.dart / symbol_palette.dart / widgets.dart
     rag/                      AI 子系统（独立于日记数据层，见 §6）
-  tool/                       CLI：rag_search / rag_daily / rag_report / rag_soul
+  tool/                       CLI：rag_search / rag_daily / rag_report / rag_soul / mcp_server
   test/                       单测 + 真实 SQLite 集成测试（v2.8.2：297 passed）
 ```
 
@@ -302,8 +302,9 @@ Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检
 - 蒸馏提示词由 `skills/diary-distiller/SKILL.md` 经 `tool/gen_skill_prompts.dart` 生成
   `lib/rag/skill_prompts.g.dart`；`verify.ps1` 构建前自动重生成，**代码与 skill 不漂移**（v2.8.2）。
 - `scripts/install-skill.ps1` 校验 front matter 后整目录装进 `%USERPROFILE%\.dsh\skills\`。
-- 外部 agent 查日记的工具面目前是 CLI（`tool/rag_search.dart --json` 等）；
-  **MCP server 未实现**（agent-integration.md 列为候选），是下一步最高杠杆的扩展点。
+- 外部 agent 查日记的工具面：**MCP server 已实现**（`lib/rag/mcp_server.dart` +
+  `tool/mcp_server.dart`，stdio JSON-RPC，只读 6 工具，见 agent-integration.md §6）；
+  CLI（`tool/rag_search.dart --json` 等）继续可用。本机 Qwen Code 已配置接入。
 
 ## 7. 平台集成（Windows runner，C++）
 
@@ -372,9 +373,8 @@ open_filex / path_provider——用内置能力与 runner 原生实现覆盖。
 2. 附加笔记保存触发**整库增量重建**（v2.8 已知限制）：应改为单条目重索引。
 3. 向量检索暴力全扫（§6.2）：量级触发换 sqlite-vec。
 4. 平台通道全部 Windows-only（§7）：v3.0 移植成本集中在这里。
-5. 文档滞后：user-guide.md（v1.0）已归档至 `_archive/`，新版待重写；
-   rag.md / skill.md / memory.md 头部状态落后于代码
-   （本次已更新 architecture.md / schema.md，其余见 docs/README.md 的时效标注）。
+5. 文档滞后：user-guide.md（v1.0）已归档至 `_archive/`，**新版待重写**（P0）；
+   rag.md / skill.md / memory.md 头部已对齐 v2.8.2（2026-11-30）。
 6. 小项：主文件编辑路径仍可能残留旧 blob；行号与软换行对齐不完美；高亮是正则级。
 
 **v3.0 演进切面（已预留，不需要破坏性迁移）**
@@ -383,5 +383,5 @@ open_filex / path_provider——用内置能力与 runner 原生实现覆盖。
   多库合并逻辑（§4.4）是现成的语义参照。
 - 服务端：Go + PostgreSQL + pgvector，**复用 v2.0 的 chunk / embedding 结构**。
 - 移植顺序：Android → macOS → Linux → iOS（iOS 审核风险最高放最后）。
-- 对外工具面：MCP server（search_diary / get_entry / get_attachment / get_soul /
-  get_daily_report / list_tags / ask_diary）——CLI 已就绪，封装成本低，建议先于服务端做。
+- 对外工具面：MCP server 已落地（search_diary / get_entry / get_attachment / get_soul /
+  get_daily_report / list_tags，只读）；`ask_diary` 与写入工具留作后续按需扩展。

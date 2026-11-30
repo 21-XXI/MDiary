@@ -36,9 +36,9 @@ skill 只是**说明书**（告诉 agent 怎么切分、怎么写、输出什么
 | 混合检索日记 | ✅ 已实现 | `dart run tool/rag_search.dart --root <库> "查询" --json` |
 | 取单篇 / 附件 | ✅（`get_entry` 待封装） | SQLite 直读 |
 | 日报 / soul / skill | ✅ | `tool/rag_report.dart`、`tool/rag_soul.dart` |
-| MCP server | 未实现（2.4 候选） | 计划：`mdiary mcp` 暴露 `search_diary` / `get_entry` / `get_soul` / `get_daily_report` |
+| MCP server | ✅ 已实现（只读 6 工具，见 §6） | `dart run tool/mcp_server.dart --root <库目录>` |
 
-在 MCP 做好之前，agent 可以这样用：
+不走 MCP 时，agent 也可以直接用 CLI：
 
 ```powershell
 # 让 agent 先检索，再回答
@@ -77,3 +77,56 @@ source: soul.md + rag/index.sqlite
 - 蒸馏时摘要会发到云端（见 2.0.3 的云端开关与 DPAPI 加密 Key）；
 - 安装到 agent 只复制文本，不上传任何内容；
 - `db/skill/` 只增不减，定期清理旧版本。
+
+## 6. MCP server（已实现）
+
+`tool/mcp_server.dart`：JSON-RPC 2.0 over stdio，把日记库以**只读工具**暴露给任意支持
+MCP 的 agent（Qwen Code / Claude / DSH 等）。协议与工具逻辑在 `lib/rag/mcp_server.dart`（可单测）。
+
+### 工具面（只读 6 个，均带 readOnlyHint 注解）
+
+| 工具 | 入参 | 返回 |
+|---|---|---|
+| `search_diary` | `query`（必填）、`k`（默认 5） | 混合检索命中（JSON）：日期/标题/片段/分数/entryId/attachmentId |
+| `get_entry` | `id` 或 `date`（YYYY-MM-DD）二选一 | 单篇全文（JSON）：正文 Markdown/标签/附件列表 |
+| `get_attachment` | `id` | 元数据 + 本地缓存路径（JSON，**不给字节**） |
+| `get_soul` | — | `rag/soul.md` 全文（Markdown） |
+| `get_daily_report` | `date` | 当天日报全文（Markdown；report 表优先，文件回落） |
+| `list_tags` | — | 标签 + 篇数（JSON） |
+
+### 启动与配置
+
+```bash
+dart run tool/mcp_server.dart --root <库目录或数据目录> [--model bge-m3] [--base-url <url>]
+```
+
+Qwen Code（`~/.qwen/settings.json`，本机已配好）：
+
+```json
+{
+  "mcpServers": {
+    "mdiary": {
+      "command": "C:\\src\\flutter\\bin\\cache\\dart-sdk\\bin\\dart.exe",
+      "args": ["run", "tool/mcp_server.dart", "--root", "<数据目录>"],
+      "cwd": "<仓库>/apps/client_flutter",
+      "timeout": 120000
+    }
+  }
+}
+```
+
+Claude Desktop（`claude_desktop_config.json`）与其它 host 同构：`command` + `args`（+ `cwd`）。
+DSH 若支持 MCP 亦然；不支持时继续用 §2 的 CLI 方式。
+
+### 边界与注意
+
+- **只读**：日记库与索引库都以只读连接打开（不迁移、不写 PRAGMA）；app 在写时 WAL 允许并发读。
+  唯一副作用：`get_attachment` 可能重建附件磁盘缓存（缓存本就设计为可重建）。
+- **回收站条目不可见**；错误消息不含日记正文；stdout 只走协议，日志在 stderr。
+- `search_diary` 需要 Ollama embedding（默认 bge-m3）；**模型不可用时自动退化为关键词检索**。
+  索引未建立时报错并给出重建指引（应用内「重建索引」或 `rag_search --reindex`）。
+- **多库**：`--root` 指到哪个库目录就读哪个库；指数据目录时读默认库 `db/`。
+  要接当前库以外的库，把 `--root` 换成对应库目录（见 `libraries.json`）。
+- Windows 下需要 `sqlite3.dll`：默认找 `build/windows/x64/runner/Release/`，
+  可用 `MDIARY_SQLITE_DLL` 指定（与 rag_search 相同）。
+- 测试：`test/mcp_server_test.dart`（13 例：握手/6 工具/错误语义/只读边界）。

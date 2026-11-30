@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
@@ -108,6 +109,37 @@ class RagService {
     MarkdownChunker? chunker,
   }) {
     final database = RagDatabase.open(indexPathFor(libraryRoot));
+    final effectiveEmbedder = embedder ?? OllamaEmbedder();
+    return RagService(
+      libraryRoot: libraryRoot,
+      database: database,
+      embedder: effectiveEmbedder,
+      indexer: SemanticIndexer(
+        rag: database,
+        entries: entries,
+        attachments: attachments,
+        tags: tags,
+        store: store,
+        embedder: effectiveEmbedder,
+        chunker: chunker,
+      ),
+    );
+  }
+
+  /// 只读打开（MCP 等外部工具用）：索引文件不存在时返回 null，绝不建库/迁移。
+  /// 检索可用；reindex 不可用（连接只读）。
+  static RagService? openReadOnly({
+    required String libraryRoot,
+    required EntryRepository entries,
+    required AttachmentRepository attachments,
+    required TagRepository tags,
+    required AttachmentStore store,
+    Embedder? embedder,
+    MarkdownChunker? chunker,
+  }) {
+    final indexPath = indexPathFor(libraryRoot);
+    if (!File(indexPath).existsSync()) return null;
+    final database = RagDatabase.readOnly(indexPath);
     final effectiveEmbedder = embedder ?? OllamaEmbedder();
     return RagService(
       libraryRoot: libraryRoot,

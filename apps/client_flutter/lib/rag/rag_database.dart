@@ -28,6 +28,11 @@ class RagDatabase {
     return RagDatabase._(raw, path);
   }
 
+  /// 只读连接（MCP 等外部工具用）：不建目录、不改 PRAGMA、不迁移。
+  /// 调用方须保证文件存在；schema 旧于当前版本时按缺表/缺列报错，由调用方兜底。
+  static RagDatabase readOnly(String path) =>
+      RagDatabase._(sqlite3.open(path, mode: OpenMode.readOnly), path);
+
   static void _migrate(Database raw) {
     final current =
         (raw.select('PRAGMA user_version').first['user_version'] as int?) ?? 0;
