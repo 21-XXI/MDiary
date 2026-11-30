@@ -243,6 +243,34 @@ void main() {
     expect(log.readAsStringSync(), contains('切换库失败'));
   }, skip: skip);
 
+  test('目标目录不可写：预检提前失败，不拆当前连接', () async {
+    final dir = Directory(p.join(sandbox.path, 'readonly'))..createSync();
+    final user = Platform.environment['USERNAME'] ?? 'Administrator';
+    final deny = await Process.run('icacls', <String>[
+      dir.path,
+      '/deny',
+      '$user:(OI)(CI)(W)',
+    ]);
+    expect(deny.exitCode, 0, reason: '${deny.stdout}${deny.stderr}');
+    try {
+      await expectLater(
+        state.switchLibrary(dir.path),
+        throwsA(
+          isA<DataRootMigrationException>().having(
+            (e) => e.message,
+            'message',
+            contains('不可写'),
+          ),
+        ),
+      );
+      // 预检失败不动当前连接：库指针还在原处，连接仍可查询。
+      expect(p.equals(AppPaths.libraryDir, p.join(root.path, 'db')), isTrue);
+      expect(() => state.entryRepo.count(), returnsNormally);
+    } finally {
+      await Process.run('icacls', <String>[dir.path, '/remove:d', user]);
+    }
+  }, skip: skip);
+
   test('切换库后 RAG 索引跟随新库，不残留旧库连接', () async {
     await state.selectDay(DateTime(2026, 11, 1));
     state.draftChanged(title: '甲', body: '正文', immediate: true);

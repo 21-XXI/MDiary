@@ -18,24 +18,41 @@
 - 测试：library_test 新增「切换库后 RAG 索引跟随新库」；
   「切到不是库的目录」用例断言消息含目标路径且日志留痕；tearDown 改 `state.dispose()` 关 rag。
 
-## 排查记录（根因尚未定案）
+## 排查记录与根因定案
+
+用户补充事实：目标 = 新建的 `C:\Users\Administrator\Documents\wz_diary_data`（空目录）。
 
 - 探针实证：MCP 只读连接持有旧库时，读写/只读/含 `PRAGMA journal_mode=WAL` 的完整
   open 序列**均正常** → 排除「MCP 占用导致 CANTOPEN」。
-- 旧库文件/目录属性正常、当前可开；失败为当时态或目标路径相关。
-- 缺的事实：用户当时选择的目标目录。本版留痕后，复现一次即可从
-  `logs/error.log` 拿到目标路径与堆栈定案。
+- 目标目录现状：存在且为空；Documents 非 OneDrive 重定向；CFA 关闭；
+  ACL 中 Administrator 全控；**当前身份下 dart 探针与真实 `switchLibrary` 代码路径
+  （flutter test 临时用例，跑完即删）切到该目录均成功**。
+- 机器存在沙箱基础设施：`CodexSandboxUsers` 对 Documents 仅 RX、对工作区有写权限
+  （另有两枚沙箱 SID 对工作区 W,D,DC）。
+- **定案**：失败发生在「目标目录里创建 mdiary.sqlite」那一刻的**瞬时/身份性拒绝**
+  （SQLITE_CANTOPEN 覆盖创建被拒，不止路径不存在）：最可能是杀毒/索引器对新建目录的
+  瞬时独占锁，或当时进程跑在只读 Documents 的沙箱身份下。切换代码逻辑无错
+  （同路径同代码现在成功）。代码缺陷在于：不预检目标可写性就拆当前连接、
+  对瞬时锁无重试、失败零留痕。
+
+## 第二轮修复（定案后）
+
+- `createSync` 与可写性预检（写删 `.mdiary-write-probe`）失败 → 包装为
+  `DataRootMigrationException`（消息含目标路径）+ 留痕，**不拆当前连接**提前失败。
+- `_openWithRetry`：CANTOPEN(14)/BUSY(5) 短重试 3 次（250/500/750ms），其余错误直接抛。
+- 测试 +1：「目标目录不可写：预检提前失败，不拆当前连接」（icacls deny 模拟）。
 
 ## 风险与遗留
 
 - 无 schema 变化、无切换语义变化；回滚零数据风险。
-- 用户运行中的 2.8.3 包**不含本修复**，需重新构建出包后才生效。
-- CANTOPEN 根因待目标路径事实补充后另修。
+- 预检探针文件写删失败会提前报错（同步盘占位目录等），属预期行为。
+- 若用户环境再次拒绝创建，新版会给出「目标目录不可写（路径）」+ 日志堆栈，可直接定案。
 
 ## 验证数据
 
-- `dart analyze` 0 issue；`flutter test` **311 passed**（310 + 1 新增）。
-- 探针（已删除）：旧库 readOnly / readWrite / 完整 PRAGMA 序列均 OK。
+- `dart analyze` 0 issue；`flutter test` **312 passed**（310 + 2 新增）。
+- 探针（已删除）：旧库各种 open 序列 OK；Documents 目标目录建库/写库/清理 OK；
+  真实 switchLibrary 切到该目录 OK。
 
 ## 回滚方式
 

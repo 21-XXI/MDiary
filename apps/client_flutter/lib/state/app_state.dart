@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 
 import '../core/app_logger.dart';
 import '../core/app_paths.dart';
@@ -1710,7 +1711,25 @@ class AppState extends ChangeNotifier {
         throw DataRootMigrationException(message);
       }
     }
-    Directory(normalized).createSync(recursive: true);
+    try {
+      Directory(normalized).createSync(recursive: true);
+    } on Object catch (error) {
+      final message = '目标目录不可写或不可创建（$normalized）：$error';
+      logFailure(message);
+      throw DataRootMigrationException(message);
+    }
+
+    // 预检可写性：别等拆掉当前连接才发现目标建不了文件
+    // （沙箱只读目录、权限不足、同步盘占位等都会在这里提前报清楚）。
+    final probe = File(p.join(normalized, '.mdiary-write-probe'));
+    try {
+      probe.writeAsBytesSync(const <int>[0], flush: true);
+      probe.deleteSync();
+    } on Object catch (error) {
+      final message = '目标目录不可写（$normalized）：$error';
+      logFailure(message);
+      throw DataRootMigrationException(message);
+    }
 
     await flushNow();
     _saveDebounce?.cancel();
@@ -1725,7 +1744,7 @@ class AppState extends ChangeNotifier {
 
     AppDatabase? opened;
     try {
-      opened = AppDatabase.open(target.path);
+      opened = await _openWithRetry(target.path);
       await AppPaths.adoptLibrary(normalized);
       _rebind(dataRootPath, opened);
       opened = null;
@@ -1749,6 +1768,24 @@ class AppState extends ChangeNotifier {
         '切换库失败（目标：$normalized），已回到原来的库：$error',
       );
     }
+  }
+
+  /// 瞬时锁（杀毒/索引器独占扫描新文件等）会造成 CANTOPEN/BUSY：短重试。
+  /// 持续性权限问题已被切换前的可写性预检挡下，不会走到这里空转。
+  static Future<AppDatabase> _openWithRetry(String path) async {
+    Object? last;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        return AppDatabase.open(path);
+      } on SqliteException catch (error) {
+        last = error;
+        if (error.resultCode != 14 && error.resultCode != 5) rethrow;
+        await Future<void>.delayed(
+          Duration(milliseconds: 250 * (attempt + 1)),
+        );
+      }
+    }
+    throw last!;
   }
 
   /// 把一个外部 `.sqlite` 作为新库导入：复制到 `<数据目录>/libraries/<名字>/` 并切换过去。
