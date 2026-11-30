@@ -1,0 +1,96 @@
+# MDiary 开发文档地图
+
+> 当前版本：**v2.8.2+**（HEAD 含两个未发布提交）。本文件是 docs/ 的入口：
+> 先读哪份、每份管什么、哪些已过时，都在这里。更新：2026-11-30。
+
+## 1. 新开发者阅读路线
+
+1. 仓库根 `README.md` —— 功能总览、开发命令、数据位置、快捷键
+2. `project.md` —— 需求源头：目标 / 非目标 / 验收 / 技术约束 / 交付状态
+3. **`architecture.md`** —— 当前架构（v2.8.2）：分层、数据、RAG 子系统、技术债、演进切面
+4. `schema.md` —— 数据库表结构与生命周期
+5. `rag.md` + `models.md` + `agent.md` —— AI 子系统三件套
+6. 按需查功能文档（§3）；改代码前读 §5 流程规范
+
+## 2. 需求与架构
+
+| 文档 | 内容 | 时效 |
+|---|---|---|
+| `project.md` | 需求源头：Must/Should/非目标、验收清单、技术约束、各版交付状态 | ✅ 现行（交付状态记到 v2.7） |
+| `architecture.md` | **架构总览（v2.8.2）**：分层与依赖纪律、启动流程、数据架构、关键流程、RAG/AI 子系统、平台集成、偏差登记、技术债 | ✅ 2026-11-30 重写 |
+| `schema.md` | 主库表结构（schema v2）、数据生命周期、备份迁移 | ✅ 头部已修正（原停留在 v1/%APPDATA%） |
+| `backlog-v1.1.md` | v1.0 审计遗留清单：A/B 组已全部修复；**C 组性能阈值（FTS5 触发条件）仍有效** | ✅ 现行 |
+
+## 3. 功能文档
+
+### RAG / AI
+
+| 文档 | 内容 | 时效 |
+|---|---|---|
+| `rag.md` | 索引库结构、切片规则、增量指纹、混合检索（RRF）、CLI 用法 | ⚠️ 主体准确；头部「v2.4 已完成」「reports/soul 暂未生成」已过时（实际已生成） |
+| `models.md` | 统一模型管理：models.json、五角色、迁移、DPAPI | ✅ 现行（v2.7） |
+| `agent.md` | 内置 agent 权限（agents.json）、运行日志、固定链路边界 | ✅ 现行（v2.7.1） |
+| `agent-integration.md` | skill 装进外部 agent（DSH/Claude）、CLI 工具面、**MCP 候选** | ✅ 现行 |
+| `memory.md` | 记忆对话：skill 人设、chat.jsonl、提示词规则 | ⚠️ 缺 v2.8.2 的预设选择/无 skill 回退 |
+| `skill.md` | 蒸馏：输入/产物/提示词要点 | ⚠️ 缺 v2.8「预览→确认」；「设置→RAG 模型」已并入「设置→模型」 |
+| `segmenter.md` | 分词导入：流程、JSON 约定、限制 | ✅ 基本现行（含 2.8.1 notes） |
+| `bench-ollama.md` | 本机实测：qwen3:8b ~10.5 tok/s、bge-m3 ~5.5 切片/秒 | ✅ 数据有效（2026-11-06，换硬件需重测） |
+
+### 客户端功能
+
+| 文档 | 内容 | 时效 |
+|---|---|---|
+| `markdown.md` | 公式 / Mermaid / 符号面板书写指南 | ✅ 现行（v2.5） |
+| `star-map.md` | 星图实现（v2.6 宇宙方案） | ✅ 现行 |
+| `_archive/star-map-concepts.md` | 星图概念稿（4 方向选型，历史决策记录，含概念图） | 📦 已归档 |
+| `design-assets.md` | 美术资源清单：无自有美术，58 个 Material 图标替换指引 | ✅ 现行（v2.3.1 盘点） |
+| `_archive/user-guide.md` | 用户使用说明（v1.0） | 📦 已归档；**v2.8 版待重写**（P0，缺 RAG/分词/蒸馏/记忆/附加笔记/模型设置） |
+
+## 4. 验收与发布
+
+> 过时/历史文档统一放 **`docs/_archive/`**（清单与归档原因见 `_archive/README.md`）；
+> 正文按原样保留，不再随代码更新。
+
+| 文档 | 内容 |
+|---|---|
+| `_archive/acceptance-v1.1.md` / `_archive/acceptance-v2.0.md` | 历史版本手工验收清单（已归档） |
+| `manual-test-v2.8.md` | v2.8 手工测试清单（**当前回归基线**） |
+| `_archive/delivery-v1.0.md` | v1.0 交付记录（已归档） |
+| `release-notes-v1.0 … v2.8.2.md`（16 份） | 逐版发布说明：改动 / 验证数据 / 已知限制。**查「某功能哪版做的、当时怎么验证的」首选这里** |
+| `reviews/` | 每个功能/发布提交的审查留档（范围/改动/问题/风险/验证/回滚） |
+
+## 5. 开发流程速查
+
+```powershell
+# 日常验证（提示词重生成 + analyze + test + build）
+powershell -ExecutionPolicy Bypass -File scripts\verify.ps1
+# 出包（中文路径自动走 C:\mdiary_build 联接；--no-tree-shake-icons）
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1 [-Clean]
+# 提交审查核验
+powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
+```
+
+- Git：Conventional Commits；`main` 受保护；提交前 `git add -p` / `git diff --staged` 自审，
+  正文按 `.gitmessage` 五段（改动/原因/风险/验证/回滚）；**改代码/打包/配置的提交必须配
+  `docs/reviews/YYYYMMDD-<topic>.md`**（纯文档提交可省略）。
+- 质量门槛：analyze 0 issue、test 全绿（v2.8.2 基线 297）、release 构建成功。
+- 新增图标不用逐个验证树摇（build.ps1 已统一 `--no-tree-shake-icons`）。
+- 改蒸馏提示词：改 `skills/diary-distiller/SKILL.md`，verify 会自动重生成 `skill_prompts.g.dart`，
+  **不要手改生成文件**。
+
+## 6. 当前状态与开发方向（2026-11-30 评估）
+
+**状态**：v2.8.2 已出包；HEAD 领先 tag 两个提交（分词 notes 附件复制改写 + 边界修复），未发布。
+v1.1 backlog A/B 组已清；v2.x RAG 路线（索引/问答/日报/soul/蒸馏/分词/记忆/模型统一）已全部落地。
+
+**建议优先级**（详细论证见 architecture.md §11）：
+
+| 优先级 | 方向 | 理由 |
+|---|---|---|
+| P0 | 发布 v2.8.3（消化 HEAD 两个提交）+ 补齐过时文档（user-guide 重写、rag/skill/memory 头部） | 让交付物与代码、文档一致 |
+| P1 | **MCP server**（search_diary / get_entry / get_soul / get_daily_report / ask_diary…） | CLI 已就绪、封装成本低；把 MDiary 接进任意通用 agent，是「skill 可配置 agent」路线的最高杠杆 |
+| P1 | 性能债：附加笔记保存改单条目重索引；向量检索预留 sqlite-vec 替换点 | 大库体验的直接瓶颈 |
+| P2 | AppState 拆分（库管理/模型设置/RAG 独立 notifier）；记忆对话流式输出 | v3.0 同步队列切入前的结构健康 |
+| P2 | i18n（2.6 候选）、FTS5（>5000 篇触发） | 跨平台前置 / 量级触发 |
+| P3 | v3.0：Go 同步服务（契约先行）+ Android 移植；pgvector 复用 chunk/embedding | project.md 既定路线，字段已预留 |
+| 长期 | 插件体系（先固化 skill/MCP 扩展点，不急于造框架）、模型内化与本地 RL | me.md 愿景；RL 研究风险高，先做模型评测积累 |

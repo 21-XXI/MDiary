@@ -1,213 +1,387 @@
-# MDiary v1.0 架构设计
+# MDiary 架构设计（v2.8.2）
 
-> 对应需求：`docs/project.md` 第 3 节目标 1–4、第 7 节技术约束。本文只覆盖 v1.0（Windows 桌面），
-> RAG（v2.0）与后端同步（v3.0）仅预留字段，不实现。
+> 对应需求：`docs/project.md`。本文覆盖当前代码（v2.8.2+，含 HEAD 上两个未发布提交），
+> 取代 v1.0 版架构文档（历史见 Git 与 `docs/release-notes-*.md`）。
+> 文档地图与开发入口见 `docs/README.md`；数据库细节见 `docs/schema.md`。
 
-## 1. 分层与目录
+## 1. 总体形态
+
+**本地优先（local-first）的 Windows 桌面 Markdown 日记应用 + 内嵌 RAG / AI 子系统。**
+
+- 日记以 Markdown 明文保存，**本地 SQLite 是唯一真源**，磁盘 `.md` 只是导出物（避免双真源，project.md R2）。
+- 附件按内容哈希（sha256）去重，**字节存进数据库**，磁盘目录只是可重建的缓存。
+- RAG 产物放独立索引库与生成物文件，**可由日记库重建**，不污染真源。
+- AI 默认全本地（Ollama）；云端模型需显式开启，API Key 用 Windows DPAPI 加密；**向量索引始终本地**。
+- monorepo：当前只有 `apps/client_flutter/` 一个可交付物；`services/go_api/`、`infra/` 留给 v3.0。
+
+技术栈刻意极简（pubspec 仅 9 个直接依赖）：Flutter stable + Dart 3、手写 SQL（`sqlite3` 2.x）、
+内置 `ChangeNotifier` 状态管理、`Navigator` 路由、`flutter_markdown_plus` 渲染。
+刻意不引入 Riverpod / drift / go_router / shared_preferences 等——每多一个依赖就多一类首编失败面（偏差登记见 §10）。
+
+## 2. 分层与目录
 
 ```
 apps/client_flutter/
   lib/
-    main.dart                 入口：初始化数据库、附件库、启动失败兜底页
-    app.dart                  MaterialApp + AppScope（InheritedNotifier）
-    core/
-      app_paths.dart          数据目录解析（默认 exe 同目录 MDiaryData；mdiary-location.txt
-                              记住用户改过的位置；MDIARY_HOME 覆盖；不可写时逐级回退）
-      file_drop_channel.dart  接收 runner 转发进来的拖拽文件路径
-      theme.dart              主题、字号、编辑器字体
-      formatters.dart         日期/字数/字节格式化
-      ids.dart                uuid v4 / device_id
-    data/
-      database.dart           sqlite3 连接、PRAGMA、PRAGMA user_version 迁移
+    main.dart                 组装根：AppPaths → 日志 → 库迁移 → AppDatabase → 仓储 → AppState
+                              → runApp；启动失败兜底页；5 秒后后台 RAG 流水线
+    app.dart                  MaterialApp + AppScope（InheritedNotifier）+ 主题
+    core/                     平台与基础设施
+      app_paths.dart          数据目录解析（绿色版 exe 同目录；不可写逐级回退；MDIARY_HOME 覆盖；
+                              mdiary-location.txt 记住用户改过的位置；多库 libraries.json）
+      app_logger.dart         错误日志（logs/error.log，>1MB 轮转）
+      clipboard_image.dart    剪贴板截图（Windows runner GDI+ 编码 PNG）
+      file_drop_channel.dart  接收 runner 转发的拖拽文件路径（mdiary/drop）
+      system_open.dart        系统默认程序打开（Windows ShellExecuteW 通道，回落 rundll32/open/xdg-open）
+      secret_store.dart       DPAPI 加密 API Key（ffi）
+      emoji.dart              表情短代码表（~90 内置 + 自定义，存 app_meta）
+      theme.dart / formatters.dart / ids.dart
+    data/                     仓储层（UI 不写 SQL，所有写操作走这里）
+      database.dart           sqlite3 连接、PRAGMA、user_version 迁移（当前 schema v2）、
+                              迁移前 VACUUM INTO 快照、只读 inspect（导入库校验）
       models.dart             Entry / Attachment 不可变模型
-      entry_repository.dart   条目读写（唯一写入路径）
-      attachment_repository.dart
-      meta_repository.dart    key-value 配置
-      attachment_store.dart   内容寻址附件库（sha256）
-      tag_repository.dart     标签多对多（tags / entry_tags，含孤儿标签清理）
-      markdown_document.dart  front matter 解析/生成、文件名规范化（纯函数，可单测）
-      markdown_io.dart        .md 导出/导入（附件搬运）
-      data_root_migration.dart 数据目录迁移：逐文件复制 + 大小校验 + 删旧目录
+      entry_repository.dart   条目读写（唯一写入路径；v3.0 同步队列的切面）
+      attachment_repository.dart / attachment_store.dart
+                              附件索引 + 内容寻址字节库（attachment_blobs）+ 磁盘缓存 + GC
+      tag_repository.dart     标签多对多（含孤儿标签清理）
+      meta_repository.dart    app_meta 键值配置
+      markdown_document.dart  front matter 解析/生成、文件名规范化（纯函数）
+      markdown_io.dart        .md 导出/导入（附件搬运、按路径+内容 hash 去重）
+      data_root_migration.dart 数据目录迁移：逐文件复制 + 大小校验 + 失败回滚
     state/
-      app_state.dart          ChangeNotifier：列表、选中、自动保存调度
-    features/
-      home_page.dart          双栏：列表 + 编辑区、快捷键、状态栏
-      entry_editor_page.dart  标题/正文/工具栏/附件条/预览
-      star_map/
-        star_map_layout.dart  星图布局与命中测试（纯函数，可单测）
-        star_map_page.dart    星图画布、时间分组、点击打开
-      trash_page.dart         回收站
-      settings_page.dart      外观、数据、导入导出、关于
-    ui/
-      month_calendar.dart     左栏月历（7 列紧凑网格，点日期 = 打开/新建当天日记）
-      markdown_view.dart      Markdown 渲染 + 本地附件解析
-      widgets.dart            列表项、保存指示、空状态
-  test/                       纯逻辑单测
+      app_state.dart          ChangeNotifier：列表/选中/自动保存调度 + 库管理 + 模型注册表
+                              + Agent 配置 + RAG 服务与 jobs 的持有者（组装根注入，测试可 override）
+      app_scope.dart          InheritedNotifier，页面经 AppScope.of(context) 取 AppState
+    features/                 页面（只通过仓储/服务触达数据）
+      home_page.dart          双栏：月历+列表 / 编辑区；导航 4 常用 +「更多」菜单；快捷键
+      entry_editor_page.dart  标题/正文/工具栏/附件条/标签/预览
+      child_note_page.dart    附加 md 笔记的应用内编辑（v2.8）
+      rag_page.dart           RAG ✦：问答 / 日报 / 档案 三页签
+      star_map/               星图：cosmos_layout（纯几何）+ cosmos_painter + 页面（v2.6 重写）
+      segment_page.dart       分词导入（文件夹 → 模型切分 → 预览 → 新建库导入）
+      skill_page.dart         蒸馏 ✳（v2.8 起：生成预览 → 确认保存）
+      agent_page.dart         Agent 设置（步数上限、工具权限、运行日志）
+      memory_page.dart        记忆对话（skill 人设；v2.8.2 起可选预设/最新/指定 skill）
+      trash_page.dart / settings_page.dart
+    ui/                       可复用组件
+      markdown_editor.dart    编辑器：语法高亮（正则级）、逻辑行号、软换行、自动配对、
+                              续列表、Tab 缩进、Ctrl+F 查找替换、大纲、Ctrl+P 命令面板
+      markdown_view.dart      渲染 + 本地附件解析 + 附件名彩色标签
+      markdown_extras.dart    数学公式（flutter_math_fork）、Mermaid 源码卡片、表情替换
+      month_calendar.dart / emoji_picker.dart / symbol_palette.dart / widgets.dart
+    rag/                      AI 子系统（独立于日记数据层，见 §6）
+  tool/                       CLI：rag_search / rag_daily / rag_report / rag_soul
+  test/                       单测 + 真实 SQLite 集成测试（v2.8.2：297 passed）
 ```
 
-约定：`features` 只通过 `repositories` / `services` 触达数据，不直接持有 `AppDatabase`；
-UI 不写 SQL；所有写操作走仓储，便于 v3.0 换成「本地库 + 同步队列」双写。
+**依赖纪律**（v1.0 定下，至今执行）：
+1. UI 不写 SQL；`features` 不直接持有 `AppDatabase`，只经 repository / service。
+2. 所有写操作走仓储单一路径——v3.0 换「本地库 + 同步队列」双写时只改这一层。
+3. 纯逻辑（front matter、星图几何、切片器、RRF 融合）与 IO 分离，直接单测。
+4. `main.dart` 是手动依赖注入的组装根，无 DI 框架；`AppState` 暴露 override 参数
+   （embedder / summarizer / answerer / distiller / memory、segment completer）供测试替换。
 
-## 2. 数据模型（SQLite / drift）
+## 3. 启动流程（main.dart）
 
-```sql
-CREATE TABLE entries (
-  id          TEXT PRIMARY KEY,           -- uuid v4
-  title       TEXT NOT NULL DEFAULT '',
-  body_md     TEXT NOT NULL DEFAULT '',
-  entry_date  INTEGER NOT NULL,           -- 日记归属日（本地时间）
-  created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL,
-  rev         INTEGER NOT NULL DEFAULT 1, -- 预留：同步冲突判定
-  deleted_at  INTEGER,                    -- 软删除，回收站
-  pinned      INTEGER NOT NULL DEFAULT 0,
-  device_id   TEXT NOT NULL               -- 预留：v3.0 多端来源
-);
-
-CREATE TABLE attachments (
-  id          TEXT PRIMARY KEY,
-  entry_id    TEXT NOT NULL REFERENCES entries(id),
-  sha256      TEXT NOT NULL,              -- 内容寻址，天然去重
-  filename    TEXT NOT NULL,
-  mime        TEXT NOT NULL,
-  size_bytes  INTEGER NOT NULL,
-  created_at  INTEGER NOT NULL
-);
-CREATE INDEX idx_attachments_entry ON attachments(entry_id);
-CREATE INDEX idx_attachments_sha   ON attachments(sha256);
-
-CREATE TABLE tags (
-  id    TEXT PRIMARY KEY,
-  name  TEXT NOT NULL UNIQUE
-);
-CREATE TABLE entry_tags (
-  entry_id TEXT NOT NULL,
-  tag_id   TEXT NOT NULL,
-  PRIMARY KEY (entry_id, tag_id)
-);
-
-CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+```
+AppPaths.init() → loadLibrary()（读回上次选中的库）
+→ AppLogger.install()（回退目录要留痕）
+→ migrateLegacyDatabaseLayout()（根目录旧库搬进 db/，幂等）
+→ AppDatabase.openDefault()（PRAGMA + 迁移前快照 + user_version 迁移）
+→ 仓储 + AttachmentStore（backfillFromFiles：v1 磁盘附件回填进库，幂等）
+→ AppState(...) → bootstrap()
+→ autoBackupIfDue()（每天首启 VACUUM INTO，保留 7 份，失败不挡启动）
+→ runApp(MDiaryApp)
+→ 延迟 5 秒后台：DailySemanticJob（增量索引+摘要）→ ReportJob.runIfDue（补日报）
+  → SoulJob.runIfDue（到期更新 soul.md）；模型不可用则跳过，不影响日记功能
+→ Windows：FileDropChannel.install（拖拽附件挂到当前日记）
 ```
 
-**为什么附件二进制不入库**（project.md A3）：库文件保持 KB 级，备份/迁移快；sha256 去重；
-v3.0 同步时按 hash 上传即可幂等。代价是「文件已写、记录未写」的中间态，靠启动 GC 兜底。
+任何一步抛错 → 错误落盘 + `_StartupFailureApp` 兜底窗口（告知数据目录、日志位置、
+`MDIARY_HOME` 自救方法）。**启动失败也要有窗口**是绿色版桌面应用的容错底线。
 
-## 3. 关键流程
+## 4. 数据架构
 
-### 3.1 编辑与自动保存
-输入 → `EntryEditorController` 本地状态立即更新（无阻塞）→ 800ms 防抖 → 仓储 `upsert(body, rev+1)`。
-保存状态机：`saved → dirty → saving → saved | failed(重试按钮)`。离开页面/关闭窗口强制 flush。
+### 4.1 存储布局
 
-### 3.2 新建与删除
-新建：立即插入空条目（草稿），`entry_date` 取当天 00:00。空草稿离开时若标题正文皆空则物理删除，避免垃圾条目。
-删除：`deleted_at` 置位（进回收站）；回收站「彻底删除」→ 删附件记录 → 触发 GC → 删条目。
+数据目录默认 `<exe 目录>\MDiaryData\`（绿色版，整目录拷走即搬家）；exe 目录不可写时
+依次回退 `%APPDATA%\MDiary` → 系统临时目录（首页常驻提示实际目录）；`MDIARY_HOME` 可覆盖；
+用户在设置页换过目录则记在 `<exe 目录>\mdiary-location.txt`。
 
-### 3.2.1 日历
-左栏 `MonthCalendar` 只负责画格子（月/选中日/有日记的日期，来自 `EntryRepository.datesWithEntries()`；
-`refresh()` 时刷新）。点某天走 `AppState.selectDay()`：
-`EntryRepository.findLatestOn(day)` 命中就 `select()` 打开最近更新的一篇，没命中就
-`createEntry(date: day)` 并 `refresh()` 按日期重排；列表里点开某篇时反过来把日历跳到它的月份。
-初始选中日 = 今天与最新一篇里更晚的那天（`_latestDay()`）。
+```
+<数据目录>/                        # 全局（不随库切换）
+  settings.json                   # 旧 RAG 模型设置 + skill_enabled 等（Key 为 DPAPI 密文）
+  models.json                     # 统一模型配置：profiles + roles（v2.7，见 §6.5）
+  agents.json                     # 内置 agent 权限与步数（v2.7.1）
+  libraries.json                  # 当前库 + 最近用过的库
+  libraries/<名字>/               # 「导入新库」的副本
+  attachments/                    # 附件磁盘缓存（按 sha 前两位分桶，可重建、可一键清空）
+  logs/error.log                  # >1MB 轮转为 .old
+<库目录>/                          # 一个目录 = 一个库（默认 <数据目录>/db）
+  mdiary.sqlite                   # 日记主库（含附件字节）
+  backups/                        # 每日自动备份（VACUUM INTO，保留 7 份）
+  rag/index.sqlite                # RAG 索引库（可删掉重建，不备份）
+  rag/reports/YYYY-MM-DD.md       # 日报可读副本（随库备份）
+  rag/soul.md (+ .bak)            # 灵魂档案（随库备份）
+  db/skill/<时间戳>/SKILL.md + meta.json   # 蒸馏产物，每次新目录、永不覆盖
+  agent/chat.jsonl                # 记忆对话历史（按库独立）
+  agent/runs.jsonl                # agent 运行日志（只记结果摘要，不记正文）
+```
 
-> 图标坑：release 构建默认会做图标树摇，只保留「常量 `IconData` 直接写在 `Icon()` 构造处」的图标；
-> 把 `Icons.x` 当参数传进包装组件会被裁掉，debug 正常、release 变空白按钮。
-> 因此 `scripts/build.ps1` 统一加 `--no-tree-shake-icons`（图标字体全量约 1.6 MB），
-> 新增图标时不用再逐个验证是否被保留。
+### 4.2 日记主库（schema v2，详见 docs/schema.md）
 
-### 3.3 附件
-1. `file_picker` / 拖拽 / 剪贴板拿字节 → sha256；
-2. **字节写进数据库** `attachment_blobs (sha256 PK, size, bytes)`（同 sha 只存一份），
-   磁盘 `<数据目录>\attachments\<hash[0:2]>\<hash>.<ext>` 只作为预览/打开的**缓存**；
-3. 插 `attachments` 行（日记 → sha 的索引关系）；单文件上限 100 MB；
-4. 正文插入带**原文件名**的引用：图片 `![西湖.png](assets/<hash>.png)`，普通文件
-   `[会议纪要.pdf](assets/<hash>.pdf)`——纯文本 .md 里也能看出是什么附件，导出/导入仍按普通
-   Markdown 解析（`markdownLinkPattern` 保持不变，alt 文本原样保留）。
-5. 预览时 `MarkdownView` 的 `imageBuilder` 把图片画出来，并在下方渲染一个彩色「附件名」标签
-   （`resolveName` 用数据库里的文件名兜底老数据），点标签或图片走 `onOpenLink` → 系统默认程序打开。
-   普通附件链接同样可点。
-6. 打开/预览前 `AttachmentStore.pathFor()` 会确保缓存存在：缓存丢了就从库里的字节重建。
-   老版本（v1，附件只在磁盘）升级时 `backfillFromFiles()` 在启动阶段把文件搬进库（幂等）。
+连接参数：`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`。
+迁移：`PRAGMA user_version` 递增 + 单事务；**升级前 `VACUUM INTO` 快照，备份失败宁可拒绝启动**。
 
-### 3.3.1 备份 / 压缩 / 缓存（v1.1.1）
-- 备份：`VACUUM INTO <库目录>\backups\mdiary-<时间>.sqlite`，每天首启自动一次，保留 7 份。
-- 压缩：`PRAGMA wal_checkpoint(TRUNCATE)` + `VACUUM`，回收已删内容占用的文件空间。
-- 缓存：`attachments/` 只是预览副本，可一键清空；`AttachmentStore.pathFor` 会从库里重建。
-- 大附件：`AttachmentStore.storeFile` 先分块算 sha256，库里已有时直接复用缓存，不读文件内容。
+| 表 | 说明 |
+|---|---|
+| `entries` | id(uuid) / title / body_md / entry_date / created_at / updated_at / **rev / device_id / deleted_at**（v3.0 同步预留）/ pinned |
+| `attachments` | 日记 → sha256 的索引关系（entry_id 外键 CASCADE） |
+| `attachment_blobs` | **附件字节入库**（sha256 PK 去重，schema v2 起；单文件 ≤ 100 MB） |
+| `tags` / `entry_tags` | 标签多对多；无引用的标签自动清理 |
+| `app_meta` | 键值配置（device_id、主题、字号、自定义表情等） |
 
-### 3.3.2 窗口几何（v1.1.1）
-runner 在 `OnDestroy` 用 `GetWindowPlacement` 把 `x,y,w,h,maximized` 写到 exe 旁的
-`mdiary-window.txt`，启动时读取并 `SetWindowPos` 恢复；文件缺失或数值非法时用默认 1280×820。
+### 4.3 附件：内容寻址 + 字节入库 + 缓存
 
-### 3.4 导出
-- 单篇：`<日期>-<标题>.md`，头部写 YAML front matter（title/date/tags），正文原样。
-- 整库：目录下逐个 .md + `assets/` 附件副本；相对路径 `assets/<hash>.<ext>` 保证 Typora/VS Code 可直接渲染。
-- 附件文件名是 `<原名>-<sha 前 8 位><扩展名>`（好认又不重名），正文引用同步改写，导入端按路径解析后重新按内容哈希入库；
-  同 sha 在一个导出目录里只写一份，但每篇 .md 都引用它。
-- 导出前统一 LF、UTF-8 无 BOM（project.md R6）。
+1. 菜单（file_picker）/ 拖拽（WM_DROPFILES）/ 剪贴板截图（GDI+）拿字节 → 分块算 sha256；
+2. 字节写 `attachment_blobs`（同 sha 只存一份；库里已有则直接复用，不重读文件）；
+3. 插 `attachments` 行；正文插入**带原文件名**的引用：图片 `![西湖.png](assets/<sha>.png)`、
+   普通文件 `[会议纪要.pdf](assets/<sha>.pdf)`（alt 文本原样保留，导出/导入按普通 Markdown 解析）；
+4. 磁盘 `attachments/<sha前2位>/<sha>.<ext>` 只是预览/打开缓存，`pathFor()` 发现缺失从库里重建；
+   预览里图片下方渲染彩色「附件名」标签，点击走系统默认程序打开；
+5. 彻底删除日记 → 删索引行 → 按引用计数 GC 孤儿字节与缓存。
 
-### 3.5 导入
-选目录 → 递归 `*.md` → 解析 front matter（缺失则用文件名和 mtime）→ 正文中相对图片（`assets/…` 或 `./img/…`）存在则复制进附件库并改写为 `assets/<hash>.<ext>` → 建条目。导入按「文件路径 + 内容 hash」去重，重复导入不产生副本。
+### 4.4 多库
 
-### 3.6 搜索
-v1.0 用 `LIKE '%kw%'` 覆盖标题、正文与**标签名**（`id IN (SELECT et.entry_id FROM entry_tags et
-JOIN tags t ON t.id = et.tag_id WHERE t.name LIKE ?)`；中文子串匹配准确，1k 篇量级毫秒级）。
-FTS5 trigram 作为 v1.1 优化项：届时只替换 `EntryRepository.query` 的实现，界面不变。
+一个目录 = 一个库。设置 → 数据可切换 / 新建 / 导入新库（复制到 `libraries/<名字>/`）/
+**合并库**（按 id 合并，同 id 保留 `updated_at` 较新者，附件按 sha 去重，标签按名字合并）。
+合并逻辑就是 v3.0 条目级 LWW 同步协议的本地预演。
 
-### 3.6.1 标签
-`TagRepository.setTags(entryId, names)` 覆盖式写入：去空白、忽略大小写去重、自动清掉没人引用的标签；
-`AppState.refresh()` 一次查出 `entry_id -> [name]` 供列表与编辑器渲染。
-导出写进 front matter 的 `tags: [...]`，导入时 `setTags` 落库。
+### 4.5 单一真源与导入导出
 
-### 3.7 数据目录切换
-设置页「更改数据目录」→ 原生目录选择器 → 校验目标（必须是空目录、不能与当前目录嵌套）→
-`flushNow()` → `wal_checkpoint(TRUNCATE)` 并关库 → `DataRootMigration.run()` 复制数据库/附件/日志
-并逐文件比对大小 → 新库试开 → 写 `mdiary-location.txt` → 换绑定（db / 仓储 / 附件库 / markdownIo）→
-重新 `bootstrap()` → 删旧目录（只删本程序管理的文件；旧目录里装着 exe 时一律不动）。
-任一步失败：指针与连接都回到旧目录，旧数据原样保留，异常抛给设置页提示。
+- 导出：单篇 `<日期>-<标题>.md`（front matter 含 tags）；整库 `.md` + `assets/`
+  （附件名 `<原名>-<sha8>.<ext>`，正文引用同步改写；同 sha 一个导出目录只写一份）；
+  统一 LF / UTF-8 无 BOM；先写 `.tmp` 再改名。
+- 导入：递归 `*.md` → front matter（缺失用文件名+mtime）→ 相对路径附件按内容哈希入库并改写引用；
+  按「文件路径 + 内容 hash」去重；支持 `父文件夹/日期/当期.md` 结构（日期文件夹优先于 mtime，
+  未引用文件也收为附件，v2.3）；单文件 > 10 MB 跳过并计入 errors。
+- 磁盘 `.md` 永远只读导入 + 覆盖式导出，不回写数据库（双真源防线）。
 
-### 3.8 星图（全部 / 年 / 月 / 周）
-`features/star_map/star_map_layout.dart` 是纯布局：按周期把日记分桶（年 / 月 / 周一起点 / 全部），
-桶内排 3 列网格；附件按 sha 分组，**同一个 sha 只产生一颗附件星**，被 N 篇索引就连 N 条线
-（`refCount > 1` 画成带环的「共用星」）。`StarMap.hitTest` 命中日记星 / 附件星；
-`star_map_page.dart` 用 `CustomPainter` 画星星与连线，`InteractiveViewer` 负责缩放平移，
-点日记星 `pop(entry)` 回到主界面并 `select()`，点附件星走 `openInSystem()`。
-布局与命中都无 IO，单测直接喂 `Entry` / `Attachment` 列表。
+## 5. 关键流程（客户端）
 
-### 3.9 拖拽导入附件（Windows）
-`flutter_window.cpp` 里 `DragAcceptFiles(hwnd, TRUE)` + 处理 `WM_DROPFILES`，把路径转 UTF-8 后经
-`mdiary/drop` 方法通道的 `files` 方法发给 Dart（`core/file_drop_channel.dart` 安装回调）。
-`AppState.attachDroppedFiles()`：没有选中日记就先 `createEntry()`，逐个 `attachPath()`，
-再把 `assets/<sha>.<ext>` 引用追加进正文并 `flushNow()`（否则导出的 .md 只有附件没有引用）。
-超限 / 被占用的单个文件跳过，不影响其余文件。
+### 5.1 编辑与自动保存
+输入 → 控制器本地状态立即更新（无阻塞）→ 800ms 防抖 → 仓储 upsert（rev+1）。
+保存状态机 `saved → dirty → saving → saved | failed(重试)`；Ctrl+S / 失焦 / 关窗强制 flush。
+WAL + 自动保存保证强杀进程不丢最近一次编辑。
 
-## 4. 依赖清单
+### 5.2 一天一个主文件 + 附加 md 笔记（v2.8）
+- 「新建日记」当天已有主文件时直接打开；Ctrl+N 强制新建。
+- 工具栏「附加 md 笔记」：作为 `.md` 附件保存并链接到主文件；点 `.md` 附件可在应用内编辑
+  （`child_note_page`），保存后自动替换引用、清理未被引用的旧 blob（v2.8.1）、触发 RAG 增量重建。
+- 子 md 计入当天字数（`N 字（子 M）`，v2.8.2）。
+
+### 5.3 新建 / 删除 / 日历
+新建即插空草稿（entry_date 当天 00:00），标题正文皆空的草稿离开时物理删除。
+删除 = `deleted_at` 置位（回收站，可按删除时间/日记日期排序、全部恢复、清空）；彻底删除触发附件 GC。
+左栏月历点日期 = 打开当天最近更新的一篇（`findLatestOn`），没有则新建；打开某篇时日历跳到它的月份；
+初始选中日 = 今天与最新一篇里更晚的那天。
+
+### 5.4 搜索与标签
+`LIKE '%kw%'` 覆盖标题、正文、标签名（中文子串匹配；千篇实测 < 50ms），带搜索历史与命中高亮。
+`TagRepository.setTags` 覆盖式写入（去空白、忽略大小写去重、自动清孤儿标签）。
+FTS5 trigram 是量级触发项：单库 > 5,000 篇或正文 > 50 MB 再上，届时只换
+`EntryRepository.query` 实现，界面不变（backlog-v1.1.md C 组有实测依据）。
+
+### 5.5 星图（v2.6 重写）
+`cosmos_layout.dart` 纯几何：周/月星座、年星团、全部星系，滚轮缩放切换尺度；
+附件按 sha 分组——同一 sha 只有一颗星，被 N 篇索引连 N 条线；附件绕所属日记星公转。
+`cosmos_painter.dart`（CustomPainter）渲染，点星回原文 / 打开附件，拖拽平移、复位。
+布局与命中无 IO，单测直接喂模型列表。
+
+### 5.6 数据目录切换
+校验目标（空目录、不与当前嵌套）→ flushNow → wal_checkpoint(TRUNCATE) 关库 →
+逐文件复制 + 大小校验 → 新库试开 → 写 location 指针 → 换绑定重新 bootstrap →
+删旧目录（只删本程序管理的文件；旧目录里装着 exe 时一律不动）。任一步失败原地回滚，旧数据不动。
+
+### 5.7 备份 / 压缩 / 缓存
+- 备份：`VACUUM INTO <库目录>\backups\mdiary-<时间>.sqlite`，每天首启自动一次，保留 7 份；
+  顺手复制 `rag/reports/` 与 `rag/soul.md`（小文本）；`rag/index.sqlite` 不备份（可重建）。
+- 压缩：`wal_checkpoint(TRUNCATE)` + `VACUUM`。
+- 缓存：`attachments/` 可一键清空，`pathFor()` 从库里重建。
+
+### 5.8 Markdown 书写（v2.5–2.8）
+- GFM 子集 + 数学公式（`$...$` / `$$...$$`，flutter_math_fork，失败显示错误块不吞内容）；
+- Mermaid 围栏块 → 源码卡片（真实渲染因 WebView2 NuGet 依赖推迟）；
+- 表情短代码（~90 内置 + 中英别名 + 自定义存 app_meta，代码块内不替换）；符号与公式面板；
+- 编辑器：正则级语法高亮、**逻辑行号**（软换行续行不编号）、VSCode 风格软换行、
+  自动配对、回车续列表、Tab 缩进、Ctrl+F 查找替换（大小写/正则）、大纲、Ctrl+P 命令面板。
+
+## 6. RAG / AI 子系统（lib/rag/）
+
+### 6.1 索引流水线（增量，后台）
+
+```
+entries / attachments（主库，只读）
+→ MarkdownChunker：标题树+段落，代码块整块；目标 560 / 上限 800 tokens
+  （CJK 按 1 token、其它 4 字符 1 token 估算）；切片前缀《标题》日期·标签
+→ 附件索引：所有附件一条元数据 chunk；文本类抽全文（≤200KB）再切；
+  PDF 暂只留元数据；图片不调视觉模型
+→ OllamaEmbedder（默认 bge-m3，1024 维，L2 归一化 float32 BLOB）→ chunk_vec
+→ Summarizer：chunk 摘要 → entry_summary + 标签建议（只展示，不改用户标签）
+```
+
+增量指纹：条目 = title+body+date+tags；附件 = 文件名+mime+大小+抽出文本。指纹没变不重复
+embedding；`index_meta.embed_model` 变化或维度不符 → 清空整库重建。
+索引库表：`chunk / chunk_vec / entry_index / attachment_index / attachment_text /
+entry_summary / report / job / index_meta`（`rag/index.sqlite`，schema v1）。
+
+### 6.2 混合检索（RagService）
+
+向量 cosine + 关键词（正文出现次数，标题命中 ×3、章节 ×2）两路排名，
+RRF 融合 `1/(60+rank)` 取前 k。返回 kind / label / 日期 / 片段 / entryId / attachmentId / 分数。
+
+> ⚠️ 实现偏差：project.md 计划 sqlite-vec 虚拟表，**实际 `chunk_vec` 是普通表，
+> cosine 在 Dart 里暴力全扫**（几万 chunk 内够用）。量级上去后的第一性能瓶颈点，
+> 届时换 sqlite-vec 或等价索引，检索接口不变。
+
+### 6.3 后台任务（桌面不是常驻服务，启动补跑）
+
+| Job | 触发 | 产物 | 要点 |
+|---|---|---|---|
+| DailySemanticJob | 启动 5s 后，`last_daily_run < 今天` | 增量索引 + entry_summary | 只处理 updated_at 变化的条目；模型不可用跳过 |
+| ReportJob | 启动补全 `[最早日记, 昨天]` | `report` 表 + `rag/reports/*.md` | 空日也写「没有记录」；离线骨架 + 模型润色三段式；按天幂等、断点续跑、重试 3 次退避；**不进日记列表** |
+| SoulJob | ≥7 天或新增 ≥20 篇或手动 | `rag/soul.md`（≤8KB 七节） | 年/月滚动摘要两阶段合成；.tmp+rename，保留 .bak；无模型写统计版 |
+| SkillJob | 手动（蒸馏页） | `db/skill/<时间戳>/SKILL.md + meta.json` | 云端模型；输入 soul + 最近 80 篇摘要 + 标签统计；≤16KB；v2.8 起预览→确认才落盘；永不覆盖 |
+
+任务状态记 `job` 表；单条失败记 `last_error` 不阻塞其它天。
+
+### 6.4 对话问答（chat.dart，v2.4）
+
+发送即「先检索 → 再流式回答」；多轮保留最近 6 轮；追问时交互模型先改写 1–3 条检索词，
+合并去重后检索；回答强制带 `[日期-标题]` 引用，**点击跳回日记或附件**（v2.8）；
+气泡下显示来源与本轮检索词；`think:false`（实测 27.5s/答错 → 5.4s/答对）。
+回答标注本地/云端来源；页面显示索引切片数/向量模型/更新时间，重建有进度条。
+
+### 6.5 统一模型管理（model_registry.dart，v2.7）
+
+`<数据目录>/models.json`：profile（provider/base_url/model/api_key/temperature/num_ctx）
+与 role 分离，一个配置可被多角色复用。
+
+| 角色 | 用途 | 约束 |
+|---|---|---|
+| chat | RAG 问答 | 本地 / 云端 |
+| generate | 摘要、日报、soul、蒸馏 | 本地 / 云端 |
+| segment | 分词切分 | 本地 / 云端 |
+| memory | 记忆对话 | 本地 / 云端 |
+| embed | 向量索引 | **仅本地 Ollama（向量不出本机）** |
+
+首次启动从旧 `settings.json` 自动迁移；角色未设置回退旧设置，升级不炸。
+云端走 `cloud_client.dart`（OpenAI 兼容，流式问答 + 非流式生成），需显式开启（二次确认弹窗），
+Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检，语义质量差，不用于真实使用。
+模型基准见 `docs/bench-ollama.md`（qwen3:8b 热态 ~10.5 tok/s 适合后台批量；bge-m3 ~5.5 切片/秒）。
+
+### 6.6 内置 agent（v2.7.1）：固定链路，不是通用工具循环
+
+- **分词导入**（segment_page + diary_segmenter）：文件夹（.md/.txt，单文件 ≤2MB、≤200 个）
+  → segment 模型输出严格 JSON `{days:[{date,title,body,tags,attachments,notes}]}`
+  → 预览（警告：日期缺失/重复/附件不存在）→ 确认后新建库 `libraries/<名字>/`，
+  写成 `<日期>/当期.md` + `notes/` 附加笔记（v2.8.1）+ 附件，走现有导入管线。
+  解析失败按步数上限重试，不产生半成品库。HEAD 最新提交：notes 引用的附件一并复制并改写。
+- **记忆对话**（memory_page + memory_chat）：只用蒸馏 skill 作人设与知识来源，**不检索日记**；
+  提示词 = skill 全文 + 最近 20 条对话 + 问题；按库存 `agent/chat.jsonl`。
+  v2.8.2：无 skill 时正常聊天；右上角可选「模型默认预设 / 最新 skill / 指定 skill」，
+  选中的 skill 被删回退默认。当前一次性返回（无流式）。
+- **权限与日志**（agent_config + agent_page）：`agents.json` 管步数上限（1–10）与工具权限
+  （读文件夹/新建库/写入日记/读 skill/检索日记[预留关]/日志）；权限关闭直接报错不偷偷跳过；
+  运行日志 `agent/runs.jsonl` 只记结果摘要，不记 prompt 与正文。
+
+### 6.7 Skill 资产：单一来源，双向打通
+
+- `skills/diary-segmenter/`、`skills/diary-distiller/` 是标准 SKILL.md 结构（front matter
+  含 name/description），**既是内置 agent 的提示词来源，也可装进外部 agent**（DSH/Claude）。
+- 蒸馏提示词由 `skills/diary-distiller/SKILL.md` 经 `tool/gen_skill_prompts.dart` 生成
+  `lib/rag/skill_prompts.g.dart`；`verify.ps1` 构建前自动重生成，**代码与 skill 不漂移**（v2.8.2）。
+- `scripts/install-skill.ps1` 校验 front matter 后整目录装进 `%USERPROFILE%\.dsh\skills\`。
+- 外部 agent 查日记的工具面目前是 CLI（`tool/rag_search.dart --json` 等）；
+  **MCP server 未实现**（agent-integration.md 列为候选），是下一步最高杠杆的扩展点。
+
+## 7. 平台集成（Windows runner，C++）
+
+| 能力 | 实现 | 通道/文件 |
+|---|---|---|
+| 拖拽导入 | `DragAcceptFiles` + `WM_DROPFILES`，路径转 UTF-8 | `mdiary/drop` |
+| 剪贴板截图 | CF_DIB → GDI+ 编码 PNG | 方法通道（Ctrl+Shift+V / 工具栏） |
+| 系统打开 | `ShellExecuteW`（不经 cmd 解析，`&`/`%`/空格安全） | `mdiary/shell`，回落 rundll32 |
+| 窗口几何 | `GetWindowPlacement` 退出写盘 / 启动 `SetWindowPos` 恢复 | exe 旁 `mdiary-window.txt`（缺省 1280×820） |
+| 最小窗口 | `WM_GETMINMAXINFO` 720×520 | runner |
+| 单实例 | 命名 Mutex，双开时激活既有窗口 | runner |
+| API Key 加密 | DPAPI（ffi 调用） | `core/secret_store.dart` |
+
+这些是 v3.0 移植的平台耦合点：每个平台需要各自实现（已列入已知遗留）。
+
+## 8. 构建与工程化
+
+- `scripts/verify.ps1`：重新生成 skill 提示词 → `flutter analyze`（0 issue）→
+  `flutter test`（v2.8.2：297 passed，含真实 SQLite 集成测试）→ `flutter build windows --release`。
+- `scripts/build.ps1`：仓库路径含非 ASCII 时自动建目录联接 `C:\mdiary_build` 从那里构建
+  （Flutter Windows 构建链对中文路径按 GBK 转码会失败）；统一 `--no-tree-shake-icons`
+  （规避 release 图标树摇把包装组件里的图标裁掉的坑）。
+- 产物：`build/windows/x64/runner/Release/`（整目录分发）；出包走 dist/ + SHA256SUMS。
+- Git 规范：Conventional Commits；提交前 `git diff --staged` 自审，正文按 `.gitmessage`
+  五段（改动/原因/风险/验证/回滚）；功能/发布提交配 `docs/reviews/YYYYMMDD-<topic>.md`
+  （纯文档提交可省略）；`scripts/check-commits.ps1` 核验（走 `git log --grep`，避开 PS 5.1 GBK 解码问题）。
+- 其它脚本：`smoke.ps1`（冒烟）、`bench-ollama.ps1`（模型基准）、`install-skill.ps1`（装 skill）。
+
+## 9. 依赖清单（pubspec.yaml，v2.8.2）
 
 | 包 | 用途 | 备注 |
 |---|---|---|
-| sqlite3 2.x + sqlite3_flutter_libs | 本地库 | 包内自带各平台预编译 SQLite，构建期不需要访问 GitHub（3.x 的 hooks 会下载 DLL，国内网络不可达） |
-| path | 路径拼接 | 纯 Dart |
-| crypto | sha256 | 附件寻址 |
-| file_picker | 选文件 / 选目录 | Windows 原生对话框 |
-| flutter_markdown_plus | Markdown 渲染 | `flutter_markdown` 停止维护后的社区续作 |
-| dart:io（内置） | 数据目录、打开文件 | 不引入 path_provider / open_filex |
-| ChangeNotifier（内置） | 状态管理 | 单窗口应用够用，少一层依赖 |
+| sqlite3 ^2.9.4 + sqlite3_flutter_libs | 本地库 | 2.x 自带预编译库，构建期不访问 GitHub（3.x hooks 国内不可达） |
+| path / crypto | 路径拼接 / sha256 | 纯 Dart |
+| ffi ^2.1.0 | DPAPI 加密 Key | Windows only |
+| file_picker ^13.3.1 | 文件/目录选择 | 原生对话框 |
+| flutter_markdown_plus ^1.0.12 | Markdown 渲染 | flutter_markdown 社区续作 |
+| flutter_math_fork ^0.7.4 | 数学公式 | 失败有回退 |
+| markdown ^7.3.1 | 解析辅助 | |
+| ChangeNotifier / Navigator（内置） | 状态 / 路由 | 单窗口够用，少一层依赖 |
 
 刻意不引入：riverpod / go_router / drift / shared_preferences / window_manager / desktop_drop /
-open_filex —— 每多一个依赖就多一类首次编译失败与版本冲突的可能，v1.0 用内置能力覆盖。
+open_filex / path_provider——用内置能力与 runner 原生实现覆盖。
 
-## 5. 与需求的偏差登记
+## 10. 与需求的偏差登记（累计）
 
-| 项 | project.md 原文 | v1.0 实现 | 处理 |
+| 项 | project.md 计划 | 实际实现 | 处理 |
 |---|---|---|---|
-| 附件投递方式 | 拖拽 + 粘贴 + 菜单 | 菜单（file_picker） | 拖拽需 desktop_drop 插件，v1.1 评估 |
-| 搜索 | FTS5 trigram | LIKE 子串 | 子串命中准确，1k 篇实测后决定是否上 FTS5 |
-| 工作区（Vault） | 用户自选目录 + assets/ | 固定 `%APPDATA%\MDiary`，导出时生成 assets/ | v1.1 支持迁移目录 |
-| ORM | drift + 代码生成 | 手写 SQL + sqlite3（`database.dart`） | schema 小且固定，去掉 build_runner 这一失败面 |
-| 状态管理 | Riverpod | ChangeNotifier + InheritedNotifier | 单窗口应用无跨页共享需求 |
-| 路由 | go_router | Navigator.push | 仅 4 个页面，不需要声明式路由 |
+| ORM | drift + 代码生成 | 手写 SQL + sqlite3 | schema 小且固定，去掉 build_runner 失败面 |
+| 状态管理 | Riverpod | ChangeNotifier + InheritedNotifier | 单窗口够用；**集中化已成技术债（§11）** |
+| 路由 | go_router | Navigator.push | 页面少，不需要声明式路由 |
+| 检索 | FTS5 trigram | LIKE 子串 | 千篇 <50ms；>5000 篇再评估 |
+| 向量索引 | sqlite-vec 虚拟表 | 普通表 + Dart 暴力 cosine | 几万 chunk 内够用；量级触发替换 |
+| 附件存储 | 磁盘文件（A3 原文） | 字节入库 + 磁盘缓存（schema v2） | 需求已更新；启动幂等回填 |
+| 数据目录 | %APPDATA% 固定 | 绿色版 exe 同目录 + 回退链 | 需求已更新 |
+| 拖拽/截图 | desktop_drop 插件 | runner 原生 WM_DROPFILES / GDI+ | 不引插件 |
+| Mermaid 渲染 | 真实渲染 | 源码卡片 | WebView2 NuGet 依赖构建失败，推迟 |
+| 界面 i18n | 文案集中便于抽取 | 未做 | 2.6 候选，跨平台前置 |
 
-## 6. 验证方式
+## 11. 已知技术债与演进切面
 
-- `flutter analyze`（0 issue）、`flutter test`（纯逻辑单测：front matter 解析、导出文件名规范化、sha256 寻址、搜索高亮）。
-- `flutter build windows --release` 产出 `build\windows\x64\runner\Release\mdiary.exe`。
-- 手工验收按 `docs/acceptance-v1.1.md` 逐条勾选。
+**技术债（按影响排序）**
+1. `AppState` 集中化：列表/选中/库管理/模型注册/agent 配置/RAG jobs 全在一个 ChangeNotifier，
+   `app.dart` 的 ListenableBuilder 每次 notify 重建整个 MaterialApp；页面与功能继续增多后
+   rebuild 范围与可测试性恶化。**v3.0 动同步队列前建议先拆**（库管理 / 模型设置 / RAG 各独立 notifier）。
+2. 附加笔记保存触发**整库增量重建**（v2.8 已知限制）：应改为单条目重索引。
+3. 向量检索暴力全扫（§6.2）：量级触发换 sqlite-vec。
+4. 平台通道全部 Windows-only（§7）：v3.0 移植成本集中在这里。
+5. 文档滞后：user-guide.md（v1.0）已归档至 `_archive/`，新版待重写；
+   rag.md / skill.md / memory.md 头部状态落后于代码
+   （本次已更新 architecture.md / schema.md，其余见 docs/README.md 的时效标注）。
+6. 小项：主文件编辑路径仍可能残留旧 blob；行号与软换行对齐不完美；高亮是正则级。
+
+**v3.0 演进切面（已预留，不需要破坏性迁移）**
+- 同步：`entries.rev / device_id / deleted_at` 已在 schema；仓储层是唯一写入路径，
+  在此切「本地库 + 同步队列」双写；协议 `GET/POST /sync`，条目级 LWW + 冲突副本；
+  多库合并逻辑（§4.4）是现成的语义参照。
+- 服务端：Go + PostgreSQL + pgvector，**复用 v2.0 的 chunk / embedding 结构**。
+- 移植顺序：Android → macOS → Linux → iOS（iOS 审核风险最高放最后）。
+- 对外工具面：MCP server（search_diary / get_entry / get_attachment / get_soul /
+  get_daily_report / list_tags / ask_diary）——CLI 已就绪，封装成本低，建议先于服务端做。

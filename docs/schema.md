@@ -1,9 +1,9 @@
 # 数据库 schema（客户端 SQLite）
 
-文件位置：`%APPDATA%\MDiary\mdiary.sqlite`
+文件位置：`<库目录>\mdiary.sqlite`（默认 `<exe 目录>\MDiaryData\db\`；数据目录解析与回退链见 `architecture.md` §4.1）
 连接参数：`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`
-版本管理：`PRAGMA user_version`，当前 **1**。迁移在 `lib/data/database.dart` 的 `_migrate()` 中按
-「版本号递增 + 单事务」执行，升级前不会删除任何既有数据。
+版本管理：`PRAGMA user_version`，当前 **2**（v2 增加 `attachment_blobs`）。迁移在 `lib/data/database.dart` 的 `_migrate()` 中按
+「版本号递增 + 单事务」执行，升级前不会删除任何既有数据；已有旧数据时先 `VACUUM INTO` 快照，备份失败拒绝启动。
 
 ## entries（日记条目）
 
@@ -82,5 +82,6 @@
 
 ## 备份与迁移
 
-- 备份：复制整个 `%APPDATA%\MDiary`（含 WAL 文件），或使用「整库导出」得到纯 Markdown。
+- 备份：复制整个数据目录（默认 `<exe 目录>\MDiaryData`，含 WAL 文件），或使用「整库导出」得到纯 Markdown；
+  程序内「备份数据库」= `VACUUM INTO <库目录>\backups\`（每日首启自动，保留 7 份，附带 rag/reports 与 soul.md）。
 - 跨端迁移（v3.0）：以 `entries.id` + `rev` + `updated_at` 为同步元组，附件按 `sha256` 幂等上传。
