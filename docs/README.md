@@ -44,7 +44,8 @@
 | `star-map.md` | 星图实现（v2.6 宇宙方案） | ✅ 现行 |
 | `_archive/star-map-concepts.md` | 星图概念稿（4 方向选型，历史决策记录，含概念图） | 📦 已归档 |
 | `design-assets.md` | 美术资源清单：无自有美术，58 个 Material 图标替换指引 | ✅ 现行（v2.3.1 盘点） |
-| `_archive/user-guide.md` | 用户使用说明（v1.0） | 📦 已归档；**v2.8 版待重写**（P0，缺 RAG/分词/蒸馏/记忆/附加笔记/模型设置） |
+| `user-guide.md` | 用户使用说明（v2.8.3，2026-11-30 重写） | ✅ 现行 |
+| `_archive/user-guide.md` | 旧版使用说明（v1.0） | 📦 已归档 |
 
 ## 4. 验收与发布
 
@@ -88,7 +89,7 @@ v1.1 backlog A/B 组已清；v2.x RAG 路线（索引/问答/日报/soul/蒸馏/
 
 | 优先级 | 方向 | 理由 |
 |---|---|---|
-| P0 | 发布 v2.8.3（消化 HEAD：边界修复 + 分词附件 + MCP server）+ **重写 user-guide** | 让交付物与代码、文档一致 |
+| P0 | 发布 v2.8.3（消化 HEAD：边界修复 + 分词附件 + MCP server）；user-guide 已重写 | 让交付物与代码、文档一致 |
 | ✅ 已做 | MCP server（只读 6 工具，stdio CLI，接入本机 Qwen Code；2026-11-30） | ask_diary / 写入工具留作后续按需扩展 |
 | P1 | 性能债：附加笔记保存改单条目重索引；向量检索预留 sqlite-vec 替换点 | 大库体验的直接瓶颈 |
 | P2 | AppState 拆分（库管理/模型设置/RAG 独立 notifier）；记忆对话流式输出 | v3.0 同步队列切入前的结构健康 |

@@ -129,4 +129,7 @@ DSH 若支持 MCP 亦然；不支持时继续用 §2 的 CLI 方式。
   要接当前库以外的库，把 `--root` 换成对应库目录（见 `libraries.json`）。
 - Windows 下需要 `sqlite3.dll`：默认找 `build/windows/x64/runner/Release/`，
   可用 `MDIARY_SQLITE_DLL` 指定（与 rag_search 相同）。
+  **常驻接入时务必用 `MDIARY_SQLITE_DLL` 指向发布包里的稳定副本**：
+  MCP 进程会锁定所加载的 dll，若指向 build 目录会导致下次构建 INSTALL 步骤
+  「Permission denied」失败（2026-11-30 出包时实际踩过）。
 - 测试：`test/mcp_server_test.dart`（13 例：握手/6 工具/错误语义/只读边界）。
