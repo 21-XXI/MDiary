@@ -83,6 +83,112 @@ void main() {
     expect(controller.text, 'Cat dog');
   });
 
+  test('斜体与删除线有独立样式', () {
+    final spans = highlightMarkdownLine(
+      '前 *斜* 和 _斜2_ 与 ~~删~~',
+      base: const TextStyle(),
+      heading: const Color(0xFF0000FF),
+      code: const Color(0xFF00AA00),
+      mathColor: const Color(0xFFAA00AA),
+      link: const Color(0xFF0000AA),
+    );
+    expect(
+      spans.where((s) => s.style?.fontStyle == FontStyle.italic).length,
+      2,
+    );
+    expect(
+      spans.any(
+        (s) => s.style?.decoration == TextDecoration.lineThrough,
+      ),
+      isTrue,
+    );
+  });
+
+  test('围栏内整行等宽代码色，围栏行本身着色', () {
+    const base = TextStyle();
+    final fence = editorLineSpans(
+      '```dart',
+      base: base,
+      heading: const Color(0xFF0000FF),
+      code: const Color(0xFF00AA00),
+      mathColor: const Color(0xFFAA00AA),
+      link: const Color(0xFF0000AA),
+      inFence: false,
+    );
+    expect(fence.single.style?.color, const Color(0xFF00AA00));
+    final inside = editorLineSpans(
+      'var x = 1;',
+      base: base,
+      heading: const Color(0xFF0000FF),
+      code: const Color(0xFF00AA00),
+      mathColor: const Color(0xFFAA00AA),
+      link: const Color(0xFF0000AA),
+      inFence: true,
+    );
+    expect(inside.single.style?.color, const Color(0xFF00AA00));
+    expect(inside.single.style?.fontFamily, 'Cascadia Mono');
+  });
+
+  testWidgets('行号沟与控制器 span 完全一致（粗体标题/围栏/软换行度量同源）', (
+    tester,
+  ) async {
+    const text =
+        '# 一个很长很长很长很长很长很长很长很长很长很长很长很长的标题\n'
+        '普通 *斜体* 与 ~~删除线~~ 和 `code`\n'
+        '```dart\n'
+        'var x = 1;\n'
+        '```\n'
+        '结尾';
+    final controller = MarkdownEditingController(text: text);
+    bool? parity;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) {
+            const style = TextStyle(fontSize: 16, height: 1.6);
+            final scheme = Theme.of(context).colorScheme;
+            final rendered = controller.buildTextSpan(
+              context: context,
+              style: style,
+              withComposing: false,
+            );
+            final gutter = <TextSpan>[];
+            var inFence = false;
+            for (final line in text.split('\n')) {
+              gutter.addAll(
+                editorLineSpans(
+                  line,
+                  base: style,
+                  heading: scheme.primary,
+                  code: scheme.tertiary,
+                  mathColor: scheme.secondary,
+                  link: scheme.tertiary,
+                  inFence: inFence,
+                ),
+              );
+              if (line.trimLeft().startsWith('```')) inFence = !inFence;
+            }
+            String sig(TextSpan s) =>
+                '${s.text}|${s.style?.color}|${s.style?.fontWeight}'
+                '|${s.style?.fontStyle}|${s.style?.fontFamily}'
+                '|${s.style?.decoration}';
+            final flat = rendered.children!
+                .whereType<TextSpan>()
+                .where((s) => s.text != '\n')
+                .map(sig)
+                .toList();
+            parity =
+                flat.length == gutter.length &&
+                List.generate(flat.length, (i) => flat[i] == sig(gutter[i]))
+                    .every((ok) => ok);
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    expect(parity, isTrue);
+  });
+
   test('大纲收集标题层级与偏移', () {
     final headings = collectHeadings('# 一\n\n## 二\n正文\n### 三');
     expect(headings.map((h) => h.title), <String>['一', '二', '三']);

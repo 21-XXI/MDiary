@@ -523,9 +523,29 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                     final currentLine =
                         '\n'.allMatches(value.text.substring(0, offset)).length;
                     final heights = <double>[];
+                    final scheme = theme.colorScheme;
+                    var inFence = false;
                     for (final line in lines) {
+                      // 必须用与控制器相同的 span 度量：粗体标题字形更宽、
+                      // 围栏内换等宽字体，plain 样式量出的软换行位置与真实渲染
+                      // 不同，行号会累积漂移。
+                      final span = line.isEmpty
+                          ? TextSpan(text: ' ', style: style)
+                          : TextSpan(
+                              style: style,
+                              children: editorLineSpans(
+                                line,
+                                base: style,
+                                heading: scheme.primary,
+                                code: scheme.tertiary,
+                                mathColor: scheme.secondary,
+                                link: scheme.tertiary,
+                                inFence: inFence,
+                              ),
+                            );
+                      if (line.trimLeft().startsWith('```')) inFence = !inFence;
                       final painter = TextPainter(
-                        text: TextSpan(text: line.isEmpty ? ' ' : line, style: style),
+                        text: span,
                         textDirection: TextDirection.ltr,
                       )..layout(maxWidth: math.max(editorWidth, 80));
                       heights.add(math.max(painter.height, style.fontSize! * 1.6));

@@ -24,7 +24,8 @@ List<TextSpan> highlightMarkdownLine(
   final spans = <TextSpan>[];
   var last = 0;
   final pattern = RegExp(
-    r'(\*\*[^*\n]+\*\*|`[^`\n]+`|\$[^$\n]+\$|\[[^\]\n]+\]\([^)\n]+\)|^>\s|^\s*[-*+]\s)',
+    r'(\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<!\*)\*[^*\n]+\*(?!\*)|(?<!_)_[^_\n]+_(?!_)'
+    r'|`[^`\n]+`|\$[^$\n]+\$|\[[^\]\n]+\]\([^)\n]+\)|^>\s|^\s*[-*+]\s)',
   );
   for (final match in pattern.allMatches(line)) {
     if (match.start > last) {
@@ -34,6 +35,13 @@ List<TextSpan> highlightMarkdownLine(
     TextStyle style = base;
     if (text.startsWith('**')) {
       style = base.copyWith(fontWeight: FontWeight.w700);
+    } else if (text.startsWith('~~')) {
+      style = base.copyWith(
+        decoration: TextDecoration.lineThrough,
+        color: base.color?.withValues(alpha: 0.6),
+      );
+    } else if (text.startsWith('*') || text.startsWith('_')) {
+      style = base.copyWith(fontStyle: FontStyle.italic);
     } else if (text.startsWith('`')) {
       style = base.copyWith(color: code, fontFamily: 'Cascadia Mono');
     } else if (text.startsWith(r'$')) {
@@ -52,6 +60,37 @@ List<TextSpan> highlightMarkdownLine(
   return spans.isEmpty ? <TextSpan>[TextSpan(text: line, style: base)] : spans;
 }
 
+/// 单行 span（含代码块围栏状态）。控制器与行号沟共用，保证度量与渲染完全一致。
+List<TextSpan> editorLineSpans(
+  String line, {
+  required TextStyle base,
+  required Color heading,
+  required Color code,
+  required Color mathColor,
+  required Color link,
+  required bool inFence,
+}) {
+  if (line.trimLeft().startsWith('```')) {
+    return <TextSpan>[TextSpan(text: line, style: base.copyWith(color: code))];
+  }
+  if (inFence) {
+    return <TextSpan>[
+      TextSpan(
+        text: line,
+        style: base.copyWith(color: code, fontFamily: 'Cascadia Mono'),
+      ),
+    ];
+  }
+  return highlightMarkdownLine(
+    line,
+    base: base,
+    heading: heading,
+    code: code,
+    mathColor: mathColor,
+    link: link,
+  );
+}
+
 /// 带语法高亮的正文控制器。
 class MarkdownEditingController extends TextEditingController {
   MarkdownEditingController({super.text});
@@ -66,17 +105,21 @@ class MarkdownEditingController extends TextEditingController {
     final scheme = Theme.of(context).colorScheme;
     final children = <TextSpan>[];
     final lines = text.split('\n');
+    var inFence = false;
     for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
       children.addAll(
-        highlightMarkdownLine(
-          lines[i],
+        editorLineSpans(
+          line,
           base: base,
           heading: scheme.primary,
           code: scheme.tertiary,
           mathColor: scheme.secondary,
           link: scheme.tertiary,
+          inFence: inFence,
         ),
       );
+      if (line.trimLeft().startsWith('```')) inFence = !inFence;
       if (i != lines.length - 1) children.add(TextSpan(text: '\n', style: base));
     }
     return TextSpan(style: base, children: children);
