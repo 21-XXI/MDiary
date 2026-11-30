@@ -54,6 +54,26 @@
 - 探针（已删除）：旧库各种 open 序列 OK；Documents 目标目录建库/写库/清理 OK；
   真实 switchLibrary 切到该目录 OK。
 
+## 根因精确化与解除（2026-11-30 16:5x，用户二次报障 errno 5 后）
+
+二次报障：预检拦下 `Desktop\wz_diary_data\MDiaryData\db\.mdiary-write-probe`
+写入（errno 5 拒绝访问）。令牌级实证：
+
+- mdiary 进程完整性级别 = **S-1-16-4096（Low）**；同 shell 拉起的 notepad = High；
+- **同一 mdiary.exe：放在工作区树（Desktop\log 下 dist/build）= Low；复制到 %TEMP% = High**；
+- 结论：本机沙箱基础设施对**位于工作区树内的可执行文件**强制低完整性启动
+  （与谁拉起无关，资源管理器双击 likewise）。Low 进程写未贴标签目录
+  （Documents / wz_diary_data）被 mandatory access control 拒绝 → CANTOPEN / errno 5。
+  工作区可写是因为沙箱预贴 Low 标签 + 授沙箱 SID 写权限。
+
+**解除（用户批准）**：2.8.4 包复制安装到 **C:\MDiary**（工作区外），删除副本内
+沙箱实例留下的空默认 MDiaryData；位置指针指向 `Desktop\wz_diary_data\MDiaryData`。
+验证：C:\MDiary 实例 IL = High；wz 库产生 16:53 自动备份与 RAG 日志 → 采用成功。
+MCP 配置同步：--root = wz MDiaryData，MDIARY_SQLITE_DLL = C:\MDiary\sqlite3.dll。
+
+**运维结论（写入 user-guide）**：程序目录不要放在 agent 工作区树内，否则被沙箱
+强制低完整性，只能写工作区；数据目录 likewise 建议放工作区外。
+
 ## 回滚方式
 
 `git revert <本提交 sha>`。

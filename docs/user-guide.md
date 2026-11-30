@@ -10,6 +10,9 @@
 3. 绿色版：不写注册表、不装服务；数据默认在 exe 同目录 `MDiaryData\`，整目录拷走即搬家。
    exe 目录不可写时自动退到 `%APPDATA%\MDiary`（首页会提示实际目录）。
    便携到别的盘：`set MDIARY_HOME=D:\我的日记 && mdiary.exe`。
+4. **不要把程序目录放在 AI agent 的工作区树内**（如 `Desktop\log\...`）：本机沙箱会
+   对工作区内的 exe 强制低完整性启动，导致只能写工作区、切换库到别的目录报
+   「拒绝访问 / unable to open database file」。装到工作区外（如 `C:\MDiary`）即正常。
 
 ## 2. 主界面
 
