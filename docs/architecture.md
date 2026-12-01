@@ -49,8 +49,11 @@ apps/client_flutter/
       markdown_io.dart        .md 导出/导入（附件搬运、按路径+内容 hash 去重）
       data_root_migration.dart 数据目录迁移：逐文件复制 + 大小校验 + 失败回滚
     state/
-      app_state.dart          ChangeNotifier：列表/选中/自动保存调度 + 库管理 + 模型注册表
-                              + Agent 配置 + RAG 服务与 jobs 的持有者（组装根注入，测试可 override）
+      app_state.dart          界面态（列表/选中/草稿/日历/标签/回收站）+ 组装根 + LibraryHost；
+                              对下面三个控制器同名委托 + notify 转发（页面调用点不变）
+      model_settings.dart     ModelSettingsController：RAG 设置/models.json/云端/角色补全/生成器
+      rag_controller.dart     RagController：索引/问答/日报/档案/蒸馏/记忆/agent/分词计划（按库 rebind）
+      library_controller.dart LibraryController + LibraryHost：切换/导入/合并/备份/压缩/缓存（编排+宿主回调）
       appearance.dart         外观独立 ChangeNotifier（主题/字体/字号）：MaterialApp 只监听它，
                               输入等高频 notify 不重建整树；纯值 notifier，持久化在 AppState
       app_scope.dart          InheritedNotifier，页面经 AppScope.of(context) 取 AppState
@@ -358,7 +361,7 @@ open_filex / path_provider——用内置能力与 runner 原生实现覆盖。
 | 项 | project.md 计划 | 实际实现 | 处理 |
 |---|---|---|---|
 | ORM | drift + 代码生成 | 手写 SQL + sqlite3 | schema 小且固定，去掉 build_runner 失败面 |
-| 状态管理 | Riverpod | ChangeNotifier + InheritedNotifier | 单窗口够用；**集中化已成技术债（§11）** |
+| 状态管理 | Riverpod | ChangeNotifier + InheritedNotifier + 四控制器拆分 | 单窗口够用；集中化债已清（§11） |
 | 路由 | go_router | Navigator.push | 页面少，不需要声明式路由 |
 | 检索 | FTS5 trigram | LIKE 子串 | 千篇 <50ms；>5000 篇再评估 |
 | 向量索引 | sqlite-vec 虚拟表 | 普通表 + Dart 暴力 cosine | 几万 chunk 内够用；量级触发替换 |
@@ -371,10 +374,10 @@ open_filex / path_provider——用内置能力与 runner 原生实现覆盖。
 ## 11. 已知技术债与演进切面
 
 **技术债（按影响排序）**
-1. `AppState` 集中化：列表/选中/库管理/模型注册/agent 配置/RAG jobs 仍在一个 ChangeNotifier。
-   **已修第一步（2026-11-30）**：外观拆为独立 `AppearanceSettings`，MaterialApp 只监听它，
-   输入/保存/搜索的高频 notify 不再重建整树。剩余拆分（库管理 / 模型设置 / RAG 各独立
-   notifier）留待 v3.0 动同步队列前做。
+1. ~~AppState 集中化~~ **已修（2026-11-30）**：外观 / 模型设置 / RAG / 库管理拆为四个独立
+   notifier（`AppearanceSettings` / `ModelSettingsController` / `RagController` /
+   `LibraryController`），AppState 保留界面态 + 组装根 + LibraryHost，同名委托 + notify
+   转发保持页面零改动；MaterialApp 只监听外观。v3.0 同步队列只需改 AppState.rebind/仓储层。
 2. ~~附加笔记保存触发整库增量重建~~ **已修（2026-11-30）**：`SemanticIndexer.runForEntry` /
    `RagService.reindexEntry` 单条目（含其附件）重索引；保存子笔记 5 秒防抖后只扫该条目；
    向量模型变化时回退整库重建。

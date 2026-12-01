@@ -271,6 +271,17 @@ void main() {
     }
   }, skip: skip);
 
+  test('子控制器变化转发到 AppState 监听者（页面调用点不变）', () async {
+    var hits = 0;
+    state.addListener(() => hits++);
+    state.models.updateRagSettings(
+      state.ragSettings.copyWith(skillEnabled: true),
+    );
+    expect(hits, greaterThan(0));
+    expect(state.skillEnabled, isTrue);
+    expect(state.ragController.skillEnabled, isTrue);
+  }, skip: skip);
+
   test('removeAttachment：删行去引用清孤儿字节；共享 sha 字节保留', () async {
     final entry = await state.selectDay(DateTime(2026, 11, 1));
     final bytes = Uint8List.fromList(<int>[9, 9, 9]);
