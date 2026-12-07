@@ -74,16 +74,17 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 - Git：Conventional Commits；`main` 受保护；提交前 `git add -p` / `git diff --staged` 自审，
   正文按 `.gitmessage` 五段（改动/原因/风险/验证/回滚）；**改代码/打包/配置的提交必须配
   `docs/reviews/YYYYMMDD-<topic>.md`**（纯文档提交可省略）。
-- 质量门槛：analyze 0 issue、test 全绿（v2.8.2 基线 297）、release 构建成功。
+- 质量门槛：analyze 0 issue、test 全绿（v2.8.5 基线 322）、release 构建成功。
 - 新增图标不用逐个验证树摇（build.ps1 已统一 `--no-tree-shake-icons`）。
 - 改蒸馏提示词：改 `skills/diary-distiller/SKILL.md`，verify 会自动重生成 `skill_prompts.g.dart`，
   **不要手改生成文件**。
 
 ## 6. 当前状态与开发方向（2026-11-30 评估）
 
-**状态**：v2.8.4 已出包（2026-11-30）：MCP server（只读 6 工具，接入本机 Qwen Code）+
-分词 notes 附件 + 边界修复 + **切换库健壮性修复**（用户报障 CANTOPEN 定案：瞬时/身份性
-创建拒绝；预检可写性 + 重试 + 留痕）。
+**状态**：v2.8.5 已出包并覆盖安装 C:\MDiary（2026-12-01）：技术债清偿版（AppState 四控制器
+拆分 / 单条目重索引 / 行号同源度量 / 记忆流式 / 附件显式移除 / 高亮补全）。
+此前 v2.8.4：MCP server（只读 6 工具，接入本机 Qwen Code）+ 分词 notes 附件 + 边界修复 +
+切换库健壮性修复（用户报障 CANTOPEN 定案：瞬时/身份性创建拒绝；预检可写性 + 重试 + 留痕）。
 v1.1 backlog A/B 组已清；v2.x RAG 路线（索引/问答/日报/soul/蒸馏/分词/记忆/模型统一）已全部落地。
 
 **建议优先级**（详细论证见 architecture.md §11）：
