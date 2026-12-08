@@ -23,6 +23,7 @@ class RagHit {
     required this.score,
     this.entryId,
     this.attachmentId,
+    this.summary = '',
   });
 
   final String chunkId;
@@ -34,6 +35,9 @@ class RagHit {
   final double score;
   final String? entryId;
   final String? attachmentId;
+
+  /// chunk 级摘要（抽取式：首句 ≤120 字；模型级摘要留待后续）。
+  final String summary;
 
   bool get isAttachment => kind == 'attachment';
 
@@ -47,6 +51,7 @@ class RagHit {
     'attachmentId': attachmentId,
     'snippet': snippet,
     'text': text,
+    'summary': summary,
   };
 }
 
@@ -243,7 +248,8 @@ class RagService {
     };
 
     final hits = <RagHit>[];
-    for (final item in ranked.take(k)) {
+    // 先取 3 倍候选再启发式重排，缓解「向量相似但答非所问」。
+    for (final item in ranked.take(k * 3)) {
       final chunk = byId[item.key];
       if (chunk == null) continue;
       hits.add(
@@ -257,10 +263,42 @@ class RagService {
           score: item.value,
           entryId: chunk.entryId,
           attachmentId: chunk.attachmentId,
+          summary: chunkSummary(chunk.text),
         ),
       );
     }
-    return hits;
+    hits.sort((a, b) => rerankScore(b, text).compareTo(rerankScore(a, text)));
+    return hits.take(k).toList();
+  }
+
+  /// chunk 级抽取式摘要：首句（。！？或换行截断）≤120 字。
+  static String chunkSummary(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return '';
+    final match = RegExp(r'^[^。！？\n]{1,120}[。！？]?').firstMatch(trimmed);
+    final sentence = match?.group(0) ?? trimmed;
+    return sentence.length <= 120 ? sentence : '${sentence.substring(0, 120)}…';
+  }
+
+  /// 启发式重排分：RRF 基础分 + 查询词覆盖率 + 标题命中 + 轻度时近加成。
+  static double rerankScore(RagHit hit, String query) {
+    final terms = query
+        .split(RegExp(r'[\s，。！？、,!?]+'))
+        .where((t) => t.length >= 2)
+        .toList();
+    var boost = 0.0;
+    if (terms.isNotEmpty) {
+      final covered = terms
+          .where((t) => hit.text.contains(t) || hit.label.contains(t))
+          .length;
+      boost += 0.02 * covered / terms.length;
+    }
+    if (query.trim().isNotEmpty && hit.label.contains(query.trim())) {
+      boost += 0.01;
+    }
+    final days = DateTime.now().difference(hit.date).inDays;
+    boost += 0.005 * math.max(0, 365 - days) / 365;
+    return hit.score + boost;
   }
 
   void close() => database.close();
