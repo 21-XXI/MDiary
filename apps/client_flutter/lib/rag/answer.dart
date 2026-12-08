@@ -72,6 +72,7 @@ class OllamaAnswerer implements Answerer {
     this.temperature = 0.3,
     this.numCtx = 0,
     this.fallbackModel,
+    this.completeMaxTokens = 160,
   });
 
   final String baseUrl;
@@ -83,6 +84,9 @@ class OllamaAnswerer implements Answerer {
 
   /// 主模型瞬时失败重试耗尽后的备用模型（同地址本地模型）。
   final String? fallbackModel;
+
+  /// 非流式补全的输出上限：改写检索词 160 够用；本地蒸馏需要 1600。
+  final int completeMaxTokens;
 
   /// 0 = 自动：给足窗口，避免长提示词被 Ollama 默认 4096 截断/诱发崩溃。
   int get effectiveCtx => numCtx > 0 ? numCtx : 8192;
@@ -239,7 +243,7 @@ class OllamaAnswerer implements Answerer {
             if (!withThink) 'think': false,
             'options': <String, Object>{
               'temperature': 0.2,
-              'num_predict': 160,
+              'num_predict': completeMaxTokens,
               'num_ctx': effectiveCtx,
             },
             'messages': <Map<String, String>>[

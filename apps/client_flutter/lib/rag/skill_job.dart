@@ -94,7 +94,7 @@ class CloudSkillDistiller implements SkillDistiller {
   }) async {
     final prompt = buildPrompt(soul: soul, digest: digest);
     final text = await _client.complete(prompt, maxTokens: 1600);
-    final cleaned = _stripFence(text).trim();
+    final cleaned = stripFence(text).trim();
     if (cleaned.isEmpty) throw SkillUnavailable('云端返回了空 skill');
     return cleaned;
   }
@@ -105,7 +105,7 @@ class CloudSkillDistiller implements SkillDistiller {
         '=== 语料摘要样本 ===\n$digest';
   }
 
-  static String _stripFence(String content) {
+  static String stripFence(String content) {
     var text = content.trim();
     if (text.startsWith('```')) {
       final newline = text.indexOf('\n');
@@ -115,6 +115,32 @@ class CloudSkillDistiller implements SkillDistiller {
       }
     }
     return text.trim();
+  }
+}
+
+/// 本地模型蒸馏（v2.8.6 起可选）：质量低于云端大模型，但全本地用户也能产出 skill。
+class LocalSkillDistiller implements SkillDistiller {
+  LocalSkillDistiller({required this.modelId, required this.complete});
+
+  @override
+  final String modelId;
+
+  final Future<String> Function(String prompt) complete;
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<String> distill({
+    required String soul,
+    required String digest,
+  }) async {
+    final text = await complete(
+      CloudSkillDistiller.buildPrompt(soul: soul, digest: digest),
+    );
+    final cleaned = CloudSkillDistiller.stripFence(text).trim();
+    if (cleaned.isEmpty) throw SkillUnavailable('本地模型返回了空 skill');
+    return cleaned;
   }
 }
 

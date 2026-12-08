@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
@@ -14,6 +16,7 @@ import '../rag/diary_segmenter.dart';
 import '../rag/embedder.dart';
 import '../rag/memory_chat.dart';
 import '../rag/model_registry.dart';
+import '../rag/rag_chat_store.dart';
 import '../rag/rag_service.dart';
 import '../rag/report_job.dart';
 import '../rag/semantic_indexer.dart';
@@ -154,6 +157,46 @@ class RagController extends ChangeNotifier {
 
   List<MemoryMessage> loadMemoryChat() => MemoryChatStore(memoryChatPath).load();
 
+  /// 更早对话的滚动摘要（20 条窗口外的部分压缩成要点）。
+  String get memorySummaryPath =>
+      p.join(_libraryRoot, 'agent', 'chat_summary.md');
+
+  String _loadMemorySummary() {
+    final file = File(memorySummaryPath);
+    return file.existsSync() ? file.readAsStringSync() : '';
+  }
+
+  /// 每满 10 条把窗口外的旧对话压缩一次；失败静默（不影响主对话）。
+  Future<void> _refreshMemorySummary() async {
+    try {
+      final messages = loadMemoryChat();
+      if (messages.length <= 20) return;
+      final older = messages.take(messages.length - 20).toList();
+      final transcript = older
+          .map((m) => '${m.fromUser ? '用户' : '助手'}：${m.text}')
+          .join('\n');
+      final summary = await models.completeForRole(
+        ModelRole.generate,
+        '把下面的对话压缩成不超过 300 字的要点（保留事实与偏好，不要编造）：\n$transcript',
+      );
+      final file = File(memorySummaryPath);
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(summary.trim(), flush: true);
+    } on Object {
+      // 摘要失败不挡对话
+    }
+  }
+
+  // ───────────────────────────── RAG 问答持久化 ─────────────────────────────
+
+  String get ragChatPath => RagChatStore.pathFor(_libraryRoot);
+
+  List<RagChatTurn> loadRagChat() => RagChatStore(ragChatPath).load();
+
+  void appendRagChat(RagChatTurn turn) => RagChatStore(ragChatPath).append(turn);
+
+  void clearRagChat() => RagChatStore(ragChatPath).clear();
+
   static const String memoryModelPreset = '__model__';
   static const String memoryLatestSkill = '__latest__';
 
@@ -207,6 +250,7 @@ class RagController extends ChangeNotifier {
       skill: skillMarkdown,
       history: history,
       question: question,
+      summary: _loadMemorySummary(),
     );
     final store = MemoryChatStore(memoryChatPath);
     store.append(
@@ -237,6 +281,9 @@ class RagController extends ChangeNotifier {
       true,
       skillMarkdown.isEmpty ? '普通对话（模型默认预设）' : question,
     );
+    if (loadMemoryChat().length % 10 == 0) {
+      unawaited(_refreshMemorySummary());
+    }
     notifyListeners();
   }
 
@@ -275,13 +322,23 @@ class RagController extends ChangeNotifier {
 
   bool get skillEnabled => models.ragSettings.skillEnabled;
 
-  /// 能否蒸馏：需要云端，或测试里注入了 distiller。
+  /// 能否蒸馏：云端、或显式允许本地模型、或测试里注入了 distiller。
   bool get canDistill =>
-      models.cloudConfig != null || skillDistillerOverride != null;
+      models.cloudConfig != null ||
+      models.ragSettings.skillLocalEnabled ||
+      skillDistillerOverride != null;
 
   void setSkillEnabled(bool enabled) {
     models.updateRagSettings(
       models.ragSettings.copyWith(skillEnabled: enabled),
+    );
+  }
+
+  bool get skillLocalEnabled => models.ragSettings.skillLocalEnabled;
+
+  void setSkillLocalEnabled(bool enabled) {
+    models.updateRagSettings(
+      models.ragSettings.copyWith(skillLocalEnabled: enabled),
     );
   }
 
@@ -290,7 +347,7 @@ class RagController extends ChangeNotifier {
     if (!skillEnabled) {
       throw SkillUnavailable('先在「蒸馏」页打开开关');
     }
-    final distiller = skillDistillerOverride ?? _requireCloudDistiller();
+    final distiller = skillDistillerOverride ?? _requireDistiller();
     var soul = soulJob.read();
     if (soul == null || soul.trim().isEmpty) {
       await soulJob.generate(force: true);
@@ -309,7 +366,7 @@ class RagController extends ChangeNotifier {
     if (!skillEnabled) {
       throw SkillUnavailable('先在「蒸馏」页打开开关');
     }
-    final distiller = skillDistillerOverride ?? _requireCloudDistiller();
+    final distiller = skillDistillerOverride ?? _requireDistiller();
     var soul = soulJob.read();
     if (soul == null || soul.trim().isEmpty) {
       await soulJob.generate(force: true);
@@ -325,7 +382,7 @@ class RagController extends ChangeNotifier {
 
   /// 预览确认后保存为新 skill。
   Future<DistilledSkill> saveSkill(String markdown) async {
-    final distiller = skillDistillerOverride ?? _requireCloudDistiller();
+    final distiller = skillDistillerOverride ?? _requireDistiller();
     return SkillJob(
       rag: rag.database,
       entries: _entries,
@@ -334,12 +391,26 @@ class RagController extends ChangeNotifier {
     ).save(markdown);
   }
 
-  SkillDistiller _requireCloudDistiller() {
+  SkillDistiller _requireDistiller() {
     final config = models.cloudConfig;
-    if (config == null) {
-      throw SkillUnavailable('蒸馏使用云端大模型：请先在设置里开启云端并填 API Key');
+    if (config != null) return CloudSkillDistiller(config);
+    if (models.ragSettings.skillLocalEnabled) {
+      final profile = models.profileFor(ModelRole.generate);
+      final local = (profile != null && !profile.isCloud) ? profile : null;
+      final model = local?.model ?? models.ragSettings.generateModel;
+      final baseUrl = local?.baseUrl ?? models.ragSettings.baseUrl;
+      return LocalSkillDistiller(
+        modelId: 'ollama:$model',
+        complete: (prompt) => OllamaAnswerer(
+          model: model,
+          baseUrl: baseUrl,
+          completeMaxTokens: 1600,
+        ).complete(prompt),
+      );
     }
-    return CloudSkillDistiller(config);
+    throw SkillUnavailable(
+      '蒸馏默认用云端大模型：开启云端并填 API Key，或打开「允许本地模型蒸馏」',
+    );
   }
 
   List<SkillEntry> listSkills() =>

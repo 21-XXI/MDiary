@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../rag/answer.dart';
+import '../rag/rag_chat_store.dart';
 import '../rag/rag_service.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -54,6 +55,7 @@ class _RagPageState extends State<RagPage>
     // AppScope 要等第一帧之后才能安全读取。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _loadChat();
       _loadReports();
       _loadSoul();
       _loadStats();
@@ -337,6 +339,25 @@ class _RagPageState extends State<RagPage>
       ),
     );
   }
+  /// 重开页面恢复问答上下文（来源标签存了但不可点击跳转，新回答才有可点来源）。
+  void _loadChat() {
+    final stored = AppScope.of(context).loadRagChat();
+    if (stored.isEmpty) return;
+    setState(() {
+      _turns = stored
+          .map((t) => AnswerTurn(question: t.question, answer: t.answer))
+          .toList();
+      for (final turn in stored) {
+        _messages.add(_ChatMessage.user(turn.question));
+        final message = _ChatMessage.assistant();
+        message
+          ..text = turn.answer
+          ..streaming = false;
+        _messages.add(message);
+      }
+    });
+  }
+
   Future<void> _send(AppState state) async {
     final question = _query.text.trim();
     if (question.isEmpty || _chatBusy) return;
@@ -384,6 +405,15 @@ class _RagPageState extends State<RagPage>
                 ..._turns,
                 AnswerTurn(question: question, answer: last.text),
               ];
+              state.appendRagChat(
+                RagChatTurn(
+                  question: question,
+                  answer: last.text,
+                  at: DateTime.now(),
+                  sources: last.sources.map((h) => h.label).toList(),
+                  queries: last.queries,
+                ),
+              );
             }
           });
         },
@@ -413,6 +443,7 @@ class _RagPageState extends State<RagPage>
 
   void _newChat() {
     _answerSubscription?.cancel();
+    AppScope.of(context).clearRagChat();
     for (final recognizer in _recognizers) {
       recognizer.dispose();
     }

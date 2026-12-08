@@ -78,6 +78,7 @@ String buildMemoryPrompt({
   required String skill,
   required List<MemoryMessage> history,
   required String question,
+  String summary = '',
 }) {
   final trimmed = skill.trim();
   final buffer = StringBuffer();
@@ -94,6 +95,13 @@ String buildMemoryPrompt({
       ..writeln('2. skill 里没有的信息，直接说「skill 里没有提到」，不要猜；')
       ..writeln('3. 用第一人称、口语化中文回答，控制在 200 字以内；')
       ..writeln('4. 可以追问，但不要主动索取隐私。')
+      ..writeln();
+  }
+  final trimmedSummary = summary.trim();
+  if (trimmedSummary.isNotEmpty) {
+    buffer
+      ..writeln('更早对话的要点（滚动摘要）：')
+      ..writeln(trimmedSummary)
       ..writeln();
   }
   if (history.isNotEmpty) {

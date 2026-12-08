@@ -116,8 +116,16 @@ class _SkillPageState extends State<SkillPage> {
                     onChanged: state.setSkillEnabled,
                     title: const Text('启用蒸馏'),
                     subtitle: const Text(
-                      '把 soul.md 和索引语料交给云端大模型，压成一份可复用的 skill；'
+                      '把 soul.md 和索引语料交给大模型，压成一份可复用的 skill；'
                       '每次生成新目录，不覆盖旧的',
+                    ),
+                  ),
+                  SwitchListTile(
+                    value: state.skillLocalEnabled,
+                    onChanged: state.setSkillLocalEnabled,
+                    title: const Text('允许本地模型蒸馏'),
+                    subtitle: const Text(
+                      '质量低于云端大模型；不开云端时也能产出 skill 与记忆人设',
                     ),
                   ),
                   if (state.skillEnabled) ...<Widget>[

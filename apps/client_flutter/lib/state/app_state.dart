@@ -20,6 +20,7 @@ import '../rag/cloud_client.dart';
 import '../rag/embedder.dart';
 import '../rag/memory_chat.dart';
 import '../rag/model_registry.dart';
+import '../rag/rag_chat_store.dart';
 import '../rag/rag_settings.dart';
 import '../rag/rag_service.dart';
 import '../rag/report_job.dart';
@@ -232,7 +233,14 @@ class AppState extends ChangeNotifier implements LibraryHost {
   Stream<String> streamMemory(String question) =>
       ragController.streamMemory(question);
   void clearMemoryChat() => ragController.clearMemoryChat();
+  String get ragChatPath => ragController.ragChatPath;
+  List<RagChatTurn> loadRagChat() => ragController.loadRagChat();
+  void appendRagChat(RagChatTurn turn) => ragController.appendRagChat(turn);
+  void clearRagChat() => ragController.clearRagChat();
   bool get skillEnabled => ragController.skillEnabled;
+  bool get skillLocalEnabled => ragController.skillLocalEnabled;
+  void setSkillLocalEnabled(bool enabled) =>
+      ragController.setSkillLocalEnabled(enabled);
   bool get canDistill => ragController.canDistill;
   void setSkillEnabled(bool enabled) => ragController.setSkillEnabled(enabled);
   Future<DistilledSkill> distillSkill() => ragController.distillSkill();

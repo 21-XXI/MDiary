@@ -15,6 +15,7 @@ class RagSettings {
     this.cloudModel = defaultCloudModel,
     this.cloudApiKeyCipher = '',
     this.skillEnabled = false,
+    this.skillLocalEnabled = false,
   });
 
   static const String defaultAskModel = 'qwen3:8b';
@@ -51,6 +52,9 @@ class RagSettings {
   /// 是否启用「蒸馏成 skill」功能（v2.2）。
   final bool skillEnabled;
 
+  /// 允许用本地模型蒸馏（质量较低；全本地用户解锁 skill/记忆人设链）。
+  final bool skillLocalEnabled;
+
   bool get hasCloudKey => cloudApiKeyCipher.isNotEmpty;
 
   RagSettings copyWith({
@@ -63,6 +67,7 @@ class RagSettings {
     String? cloudModel,
     String? cloudApiKeyCipher,
     bool? skillEnabled,
+    bool? skillLocalEnabled,
   }) => RagSettings(
     askModel: askModel ?? this.askModel,
     generateModel: generateModel ?? this.generateModel,
@@ -73,6 +78,7 @@ class RagSettings {
     cloudModel: cloudModel ?? this.cloudModel,
     cloudApiKeyCipher: cloudApiKeyCipher ?? this.cloudApiKeyCipher,
     skillEnabled: skillEnabled ?? this.skillEnabled,
+    skillLocalEnabled: skillLocalEnabled ?? this.skillLocalEnabled,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -85,6 +91,7 @@ class RagSettings {
     'cloud_model': cloudModel,
     'cloud_api_key': cloudApiKeyCipher,
     'skill_enabled': skillEnabled,
+    'skill_local_enabled': skillLocalEnabled,
   };
 
   factory RagSettings.fromJson(Map<String, Object?> json) => RagSettings(
@@ -99,6 +106,7 @@ class RagSettings {
         ? json['cloud_api_key']! as String
         : '',
     skillEnabled: json['skill_enabled'] == true,
+    skillLocalEnabled: json['skill_local_enabled'] == true,
   );
 
   static String _string(Object? value, String fallback) {

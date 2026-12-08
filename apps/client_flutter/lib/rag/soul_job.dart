@@ -87,7 +87,10 @@ class SoulJob {
     if (generated == null) return true;
     if (_clock().difference(generated).inDays >= minDays) return true;
     final baseline = int.tryParse(rag.meta('soul_entry_count') ?? '') ?? 0;
-    return entries.query().length - baseline >= minNewEntries;
+    final newCount = entries.query().length - baseline;
+    if (newCount >= minNewEntries) return true;
+    // 稀疏库友好：哪怕只新增 3 篇，隔一天也值得刷新（否则档案长期陈旧）。
+    return newCount >= 3 && _clock().difference(generated).inDays >= 1;
   }
 
   Future<SoulReport> runIfDue({bool force = false}) async {
