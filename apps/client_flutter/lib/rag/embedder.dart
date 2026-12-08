@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'resilience.dart';
+
 /// 文本向量化。
 ///
 /// 默认走本地 Ollama（`/api/embed`）；[HashingEmbedder] 只用于离线自检与单元测试。
@@ -70,6 +72,10 @@ class OllamaEmbedder implements Embedder {
   @override
   Future<List<List<double>>> embed(List<String> texts) async {
     if (texts.isEmpty) return const <List<double>>[];
+    return withAiRetry(() => _embedOnce(texts));
+  }
+
+  Future<List<List<double>>> _embedOnce(List<String> texts) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       final request = await client.postUrl(Uri.parse('$baseUrl/api/embed'));

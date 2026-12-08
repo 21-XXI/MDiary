@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'prompt_budget.dart';
+import 'resilience.dart';
+
 /// 小模型给出的日记摘要与标签建议。
 class EntrySummary {
   const EntrySummary({required this.summary, required this.tags});
@@ -86,12 +89,21 @@ class OllamaSummarizer implements Summarizer {
     this.model = 'qwen3:8b',
     this.timeout = const Duration(minutes: 3),
     this.maxBodyChars = 6000,
+    this.numCtx = 0,
+    this.fallbackModel,
   });
 
   final String baseUrl;
   final String model;
   final Duration timeout;
   final int maxBodyChars;
+  final int numCtx;
+
+  /// 主模型瞬时失败重试耗尽后的备用模型（同地址本地模型）。
+  final String? fallbackModel;
+
+  /// 0 = 自动 8192：soul/长日报提示词不再被默认 4096 截断。
+  int get effectiveCtx => numCtx > 0 ? numCtx : 8192;
 
   @override
   String get modelId => 'ollama:$model';
@@ -210,17 +222,52 @@ class OllamaSummarizer implements Summarizer {
     required bool jsonFormat,
     required double temperature,
   }) async {
+    final budgeted = budgetPrompt(prompt, effectiveCtx - 500);
+    try {
+      return await withAiRetry(
+        () => _chatOnce(
+          budgeted,
+          jsonFormat: jsonFormat,
+          temperature: temperature,
+          modelName: model,
+        ),
+      );
+    } on Object catch (error) {
+      final fallback = fallbackModel;
+      if (fallback == null ||
+          fallback == model ||
+          !isTransientAiError(error)) {
+        rethrow;
+      }
+      return _chatOnce(
+        budgeted,
+        jsonFormat: jsonFormat,
+        temperature: temperature,
+        modelName: fallback,
+      );
+    }
+  }
+
+  Future<String> _chatOnce(
+    String prompt, {
+    required bool jsonFormat,
+    required double temperature,
+    required String modelName,
+  }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       final request = await client.postUrl(Uri.parse('$baseUrl/api/chat'));
       request.headers.contentType = ContentType.json;
       request.write(
         jsonEncode(<String, Object>{
-          'model': model,
+          'model': modelName,
           'stream': false,
           'think': false,
           if (jsonFormat) 'format': 'json',
-          'options': <String, Object>{'temperature': temperature},
+          'options': <String, Object>{
+            'temperature': temperature,
+            'num_ctx': effectiveCtx,
+          },
           'messages': <Map<String, String>>[
             <String, String>{'role': 'user', 'content': prompt},
           ],

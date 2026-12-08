@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'prompt_budget.dart';
+import 'resilience.dart';
+
 /// 问答引用的一条来源。
 class AnswerSource {
   const AnswerSource({
@@ -68,6 +71,7 @@ class OllamaAnswerer implements Answerer {
     this.maxSourceChars = 900,
     this.temperature = 0.3,
     this.numCtx = 0,
+    this.fallbackModel,
   });
 
   final String baseUrl;
@@ -76,6 +80,12 @@ class OllamaAnswerer implements Answerer {
   final int maxSourceChars;
   final double temperature;
   final int numCtx;
+
+  /// 主模型瞬时失败重试耗尽后的备用模型（同地址本地模型）。
+  final String? fallbackModel;
+
+  /// 0 = 自动：给足窗口，避免长提示词被 Ollama 默认 4096 截断/诱发崩溃。
+  int get effectiveCtx => numCtx > 0 ? numCtx : 8192;
 
   @override
   String get modelId => 'ollama:$model';
@@ -107,6 +117,29 @@ class OllamaAnswerer implements Answerer {
   Stream<String> streamPrompt(String prompt) => _streamChat(prompt);
 
   Stream<String> _streamChat(String prompt) async* {
+    var yielded = false;
+    try {
+      await for (final chunk in retryStreamBeforeFirstChunk(
+        () => _streamOnce(prompt, model),
+      )) {
+        yielded = true;
+        yield chunk;
+      }
+      return;
+    } on Object catch (error) {
+      final fallback = fallbackModel;
+      if (yielded ||
+          fallback == null ||
+          fallback == model ||
+          !isTransientAiError(error)) {
+        rethrow;
+      }
+      yield* _streamOnce(prompt, fallback);
+    }
+  }
+
+  Stream<String> _streamOnce(String prompt, String modelName) async* {
+    prompt = budgetPrompt(prompt, effectiveCtx - 400);
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       HttpClientResponse? response;
@@ -115,15 +148,16 @@ class OllamaAnswerer implements Answerer {
         request.headers.contentType = ContentType.json;
         request.write(
           jsonEncode(<String, Object>{
-            'model': model,
+            'model': modelName,
             'stream': true,
             // qwen3 这类思考模型默认会先"想"很久，问答场景关掉更好：
             // 实测 27.5s / 答错 → 9s / 答对。
             if (!think) 'think': false,
             'options': <String, Object>{
               'temperature': temperature,
-              'num_predict': 320,
-              if (numCtx > 0) 'num_ctx': numCtx,
+              // 320 会把长回答拦腰截断；放宽到 1024，长度仍由提示词约束。
+              'num_predict': 1024,
+              'num_ctx': effectiveCtx,
             },
             'messages': <Map<String, String>>[
               <String, String>{'role': 'user', 'content': prompt},
@@ -178,6 +212,21 @@ class OllamaAnswerer implements Answerer {
 
   @override
   Future<String> complete(String prompt) async {
+    final budgeted = budgetPrompt(prompt, effectiveCtx - 300);
+    try {
+      return await withAiRetry(() => _completeOnce(budgeted, model));
+    } on Object catch (error) {
+      final fallback = fallbackModel;
+      if (fallback == null ||
+          fallback == model ||
+          !isTransientAiError(error)) {
+        rethrow;
+      }
+      return _completeOnce(budgeted, fallback);
+    }
+  }
+
+  Future<String> _completeOnce(String prompt, String modelName) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       for (final withThink in <bool>[false, true]) {
@@ -185,10 +234,14 @@ class OllamaAnswerer implements Answerer {
         request.headers.contentType = ContentType.json;
         request.write(
           jsonEncode(<String, Object>{
-            'model': model,
+            'model': modelName,
             'stream': false,
             if (!withThink) 'think': false,
-            'options': <String, Object>{'temperature': 0.2, 'num_predict': 160},
+            'options': <String, Object>{
+              'temperature': 0.2,
+              'num_predict': 160,
+              'num_ctx': effectiveCtx,
+            },
             'messages': <Map<String, String>>[
               <String, String>{'role': 'user', 'content': prompt},
             ],

@@ -47,6 +47,18 @@ class ModelSettingsController extends ChangeNotifier {
 
   ModelProfile? profileFor(ModelRole role) => _modelRegistry.profileFor(role);
 
+  /// 备用模型名：仅同地址的本地 profile 生效（云端/跨地址不回退）。
+  String? _fallbackModelFor(ModelRole role, ModelProfile primary) {
+    final fallback = _modelRegistry.fallbackFor(role);
+    if (fallback == null ||
+        fallback.isCloud ||
+        fallback.id == primary.id ||
+        fallback.baseUrl != primary.baseUrl) {
+      return null;
+    }
+    return fallback.model;
+  }
+
   void saveModelRegistry(ModelRegistry next) {
     _modelRegistry = next;
     _modelRegistryStore.save(next);
@@ -115,6 +127,7 @@ class ModelSettingsController extends ChangeNotifier {
         return OllamaAnswerer(
           model: profile.model,
           baseUrl: profile.baseUrl,
+          fallbackModel: _fallbackModelFor(role, profile),
         ).complete(prompt);
       }
     }
@@ -143,6 +156,7 @@ class ModelSettingsController extends ChangeNotifier {
         return OllamaAnswerer(
           model: profile.model,
           baseUrl: profile.baseUrl,
+          fallbackModel: _fallbackModelFor(role, profile),
         ).streamPrompt(prompt);
       }
     }
@@ -237,6 +251,7 @@ class ModelSettingsController extends ChangeNotifier {
         return OllamaSummarizer(
           model: profile.model,
           baseUrl: profile.baseUrl,
+          fallbackModel: _fallbackModelFor(ModelRole.generate, profile),
         );
       }
     }
@@ -271,6 +286,7 @@ class ModelSettingsController extends ChangeNotifier {
           baseUrl: profile.baseUrl,
           temperature: profile.temperature,
           numCtx: profile.numCtx,
+          fallbackModel: _fallbackModelFor(ModelRole.chat, profile),
         );
       }
     }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'answer.dart';
+import 'resilience.dart';
 import 'summarizer.dart';
 
 /// 云端（OpenAI 兼容）模型配置。
@@ -92,11 +93,12 @@ class CloudAnswerer implements Answerer {
       sources: sources,
       history: history,
     );
-    yield* _streamChat(prompt);
+    yield* retryStreamBeforeFirstChunk(() => _streamChat(prompt));
   }
 
   @override
-  Stream<String> streamPrompt(String prompt) => _streamChat(prompt);
+  Stream<String> streamPrompt(String prompt) =>
+      retryStreamBeforeFirstChunk(() => _streamChat(prompt));
 
   Stream<String> _streamChat(String prompt) async* {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
@@ -246,7 +248,10 @@ class CloudSummarizer implements Summarizer {
     );
   }
 
-  Future<String> _complete(String prompt, {required bool jsonMode}) async {
+  Future<String> _complete(String prompt, {required bool jsonMode}) =>
+      withAiRetry(() => _completeOnce(prompt, jsonMode: jsonMode));
+
+  Future<String> _completeOnce(String prompt, {required bool jsonMode}) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       final request = await client.postUrl(config.chatUri);
@@ -314,7 +319,10 @@ class CloudCompleter {
     }
   }
 
-  Future<String> complete(String prompt, {int maxTokens = 1500}) async {
+  Future<String> complete(String prompt, {int maxTokens = 1500}) =>
+      withAiRetry(() => _completeOnce(prompt, maxTokens));
+
+  Future<String> _completeOnce(String prompt, int maxTokens) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       final request = await client.postUrl(config.chatUri);

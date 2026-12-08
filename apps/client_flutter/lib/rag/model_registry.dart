@@ -117,10 +117,14 @@ class ModelRegistry {
   const ModelRegistry({
     this.profiles = const <ModelProfile>[],
     this.roleProfiles = const <ModelRole, String>{},
+    this.fallbackRoles = const <ModelRole, String>{},
   });
 
   final List<ModelProfile> profiles;
   final Map<ModelRole, String> roleProfiles;
+
+  /// 角色 → 备用 profile：主模型瞬时失败重试耗尽后回退（仅同地址本地模型生效）。
+  final Map<ModelRole, String> fallbackRoles;
 
   ModelProfile? byId(String? id) {
     if (id == null) return null;
@@ -132,14 +136,18 @@ class ModelRegistry {
 
   ModelProfile? profileFor(ModelRole role) => byId(roleProfiles[role]);
 
+  ModelProfile? fallbackFor(ModelRole role) => byId(fallbackRoles[role]);
+
   bool get isEmpty => profiles.isEmpty;
 
   ModelRegistry copyWith({
     List<ModelProfile>? profiles,
     Map<ModelRole, String>? roleProfiles,
+    Map<ModelRole, String>? fallbackRoles,
   }) => ModelRegistry(
     profiles: profiles ?? this.profiles,
     roleProfiles: roleProfiles ?? this.roleProfiles,
+    fallbackRoles: fallbackRoles ?? this.fallbackRoles,
   );
 
   ModelRegistry withProfile(ModelProfile profile) {
@@ -160,7 +168,25 @@ class ModelRegistry {
     for (final entry in roleProfiles.entries) {
       if (entry.value != id) roles[entry.key] = entry.value;
     }
-    return ModelRegistry(profiles: next, roleProfiles: roles);
+    final fallbacks = <ModelRole, String>{};
+    for (final entry in fallbackRoles.entries) {
+      if (entry.value != id) fallbacks[entry.key] = entry.value;
+    }
+    return ModelRegistry(
+      profiles: next,
+      roleProfiles: roles,
+      fallbackRoles: fallbacks,
+    );
+  }
+
+  ModelRegistry withFallback(ModelRole role, String? profileId) {
+    final next = <ModelRole, String>{...fallbackRoles};
+    if (profileId == null || profileId.isEmpty) {
+      next.remove(role);
+    } else {
+      next[role] = profileId;
+    }
+    return copyWith(fallbackRoles: next);
   }
 
   ModelRegistry withRole(ModelRole role, String? profileId) {
@@ -178,6 +204,9 @@ class ModelRegistry {
     'profiles': <Object?>[for (final profile in profiles) profile.toJson()],
     'roles': <String, String>{
       for (final entry in roleProfiles.entries) entry.key.name: entry.value,
+    },
+    'roles_fallback': <String, String>{
+      for (final entry in fallbackRoles.entries) entry.key.name: entry.value,
     },
   };
 
@@ -201,7 +230,21 @@ class ModelRegistry {
         }
       }
     }
-    return ModelRegistry(profiles: profiles, roleProfiles: roles);
+    final fallbacks = <ModelRole, String>{};
+    final rawFallbacks = json['roles_fallback'];
+    if (rawFallbacks is Map) {
+      for (final entry in rawFallbacks.entries) {
+        final role = ModelRole.values.where((r) => r.name == entry.key);
+        if (role.isNotEmpty && entry.value is String) {
+          fallbacks[role.first] = entry.value as String;
+        }
+      }
+    }
+    return ModelRegistry(
+      profiles: profiles,
+      roleProfiles: roles,
+      fallbackRoles: fallbacks,
+    );
   }
 
   /// 从旧 `settings.json` 迁出一套默认配置。
