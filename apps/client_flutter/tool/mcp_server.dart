@@ -15,8 +15,11 @@ import 'package:mdiary/data/attachment_store.dart';
 import 'package:mdiary/data/database.dart';
 import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
+import 'package:mdiary/rag/agent_config.dart';
+import 'package:mdiary/rag/answer.dart';
 import 'package:mdiary/rag/embedder.dart';
 import 'package:mdiary/rag/mcp_server.dart';
+import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/rag_service.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart';
@@ -27,6 +30,7 @@ Future<void> main(List<String> args) async {
   var model = 'bge-m3';
   var baseUrl = 'http://127.0.0.1:11434';
   var fakeEmbedder = false;
+  var allowWrite = false;
   for (var i = 0; i < args.length; i++) {
     String next() {
       if (i + 1 >= args.length) {
@@ -45,6 +49,8 @@ Future<void> main(List<String> args) async {
         baseUrl = next();
       case '--fake-embedder':
         fakeEmbedder = true;
+      case '--allow-write':
+        allowWrite = true;
       case '--help':
       case '-h':
         stderr.writeln(_usage);
@@ -67,8 +73,14 @@ Future<void> main(List<String> args) async {
   }
   final libraryRoot = p.dirname(dbFile);
 
-  // 只读打开：不迁移、不写 PRAGMA；app 在写时 WAL 允许并发读。
-  final db = AppDatabase(sqlite3.open(dbFile, mode: OpenMode.readOnly));
+  // 默认只读打开：不迁移、不写 PRAGMA；app 在写时 WAL 允许并发读。
+  // --allow-write 时才用读写连接（create_entry/append_entry）。
+  final db = AppDatabase(
+    sqlite3.open(
+      dbFile,
+      mode: allowWrite ? OpenMode.readWrite : OpenMode.readOnly,
+    ),
+  );
   final entries = EntryRepository(db);
   final attachmentRepo = AttachmentRepository(db);
   final tags = TagRepository(db);
@@ -86,6 +98,25 @@ Future<void> main(List<String> args) async {
         ? HashingEmbedder()
         : OllamaEmbedder(baseUrl: baseUrl, model: model),
   );
+  // models.json / agents.json 在数据根（库目录的上一层，若库目录叫 db）。
+  final dataRoot = p.basename(libraryRoot) == 'db'
+      ? p.dirname(libraryRoot)
+      : libraryRoot;
+  final registry = ModelRegistryStore(
+    path: p.join(dataRoot, 'models.json'),
+  ).load();
+  final chatProfile = registry.profileFor(ModelRole.chat);
+  final answerer = (chatProfile != null && !chatProfile.isCloud)
+      ? OllamaAnswerer(
+          model: chatProfile.model,
+          baseUrl: chatProfile.baseUrl,
+          temperature: chatProfile.temperature,
+          numCtx: chatProfile.numCtx,
+        )
+      : OllamaAnswerer(baseUrl: baseUrl);
+  final agentConfig = AgentConfigStore(
+    path: p.join(dataRoot, 'agents.json'),
+  ).load();
   final server = McpServer(
     libraryRoot: libraryRoot,
     entries: entries,
@@ -93,9 +124,14 @@ Future<void> main(List<String> args) async {
     tags: tags,
     store: store,
     rag: rag,
+    allowWrite: allowWrite,
+    answerer: answerer,
+    completer: answerer.complete,
+    agentMaxSteps: agentConfig.maxSteps,
   );
   stderr.writeln(
-    'mdiary-mcp ready: $libraryRoot（只读；RAG 索引${rag == null ? '未建立' : '就绪'}）',
+    'mdiary-mcp ready: $libraryRoot（${allowWrite ? '读写' : '只读'}；'
+    'RAG 索引${rag == null ? '未建立' : '就绪'}）',
   );
 
   await for (final line
@@ -176,7 +212,9 @@ MDiary MCP server（stdio，只读）
   --model <name>      检索用 Ollama embedding 模型，默认 bge-m3
   --base-url <url>    Ollama 地址，默认 http://127.0.0.1:11434
   --fake-embedder     哈希向量自检（不联网，语义质量差）
+  --allow-write       启用 create_entry / append_entry（默认只读）
 
 stdout 只输出 JSON-RPC；日志在 stderr。工具：search_diary / get_entry /
-get_attachment / get_soul / get_daily_report / list_tags。
+get_attachment / get_soul / get_daily_report / list_tags / ask_diary /
+agent_ask（+ --allow-write 时 create_entry / append_entry）。
 ''';

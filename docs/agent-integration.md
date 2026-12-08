@@ -83,7 +83,7 @@ source: soul.md + rag/index.sqlite
 `tool/mcp_server.dart`：JSON-RPC 2.0 over stdio，把日记库以**只读工具**暴露给任意支持
 MCP 的 agent（Qwen Code / Claude / DSH 等）。协议与工具逻辑在 `lib/rag/mcp_server.dart`（可单测）。
 
-### 工具面（只读 6 个，均带 readOnlyHint 注解）
+### 工具面（默认只读 8 个；写入需 `--allow-write`）
 
 | 工具 | 入参 | 返回 |
 |---|---|---|
@@ -93,6 +93,12 @@ MCP 的 agent（Qwen Code / Claude / DSH 等）。协议与工具逻辑在 `lib/
 | `get_soul` | — | `rag/soul.md` 全文（Markdown） |
 | `get_daily_report` | `date` | 当天日报全文（Markdown；report 表优先，文件回落） |
 | `list_tags` | — | 标签 + 篇数（JSON） |
+| `ask_diary` | `question` | 综合回答（JSON：answer/queries/sources）；需本机 Ollama 交互模型 |
+| `agent_ask` | `question` | 受限工具循环 agent（只读工具，步数上限取 agents.json maxSteps）的最终回答 |
+| `create_entry`（--allow-write） | `title`/`body`/`date` | 新建日记，返回 id |
+| `append_entry`（--allow-write） | `id`/`text` | 向已有日记追加正文 |
+
+写入默认关闭：不加 `--allow-write` 时这两个工具不出现在 tools/list，调用报 -32602。
 
 ### 启动与配置
 

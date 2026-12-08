@@ -12,6 +12,7 @@ import 'package:mdiary/data/attachment_store.dart';
 import 'package:mdiary/data/database.dart';
 import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
+import 'package:mdiary/rag/answer.dart';
 import 'package:mdiary/rag/embedder.dart';
 import 'package:mdiary/rag/mcp_server.dart';
 import 'package:mdiary/rag/rag_service.dart';
@@ -71,6 +72,10 @@ void main() {
     bool withRag = true,
     bool withSoul = false,
     bool reportFileOnly = false,
+    bool allowWrite = false,
+    Answerer? answerer,
+    Future<String> Function(String)? completer,
+    int agentMaxSteps = 3,
   }) async {
     final entry = setupEntries.create(
       deviceId: 'd',
@@ -92,6 +97,7 @@ void main() {
     final ragDir = Directory(p.join(libraryRoot, 'rag'))
       ..createSync(recursive: true);
     if (withRag) {
+      setupRag?.close();
       setupRag = RagService.open(
         libraryRoot: libraryRoot,
         entries: setupEntries,
@@ -147,6 +153,10 @@ void main() {
       tags: tags,
       store: store,
       rag: roRag,
+      allowWrite: allowWrite,
+      answerer: answerer,
+      completer: completer,
+      agentMaxSteps: agentMaxSteps,
     );
   }
 
@@ -210,7 +220,7 @@ void main() {
     });
     final tools =
         (response!['result']! as Map<String, Object?>)['tools']! as List<Object?>;
-    expect(tools.length, 6);
+    expect(tools.length, 8, reason: '只读 6 + ask_diary + agent_ask');
     for (final tool in tools.cast<Map<String, Object?>>()) {
       expect(tool['inputSchema'], isNotNull);
       expect(tool['description'], isNotEmpty);
@@ -371,6 +381,108 @@ void main() {
     expect(tags.first['count'], 1);
   }, skip: skip);
 
+  test('tools/list：默认含 ask_diary/agent_ask，不含写入；--allow-write 才含', () async {
+    final readOnly = await buildServer();
+    final names = (await readOnly.handle(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        }))!['result']! as Map<String, Object?>;
+    final list = (names['tools']! as List<Object?>)
+        .cast<Map<String, Object?>>()
+        .map((t) => t['name'])
+        .toList();
+    expect(list, containsAll(<String>['ask_diary', 'agent_ask']));
+    expect(list, isNot(contains('create_entry')));
+
+    final writable = await buildServer(allowWrite: true);
+    final list2 = ((await writable.handle(<String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 2,
+              'method': 'tools/list',
+            }))!['result']! as Map<String, Object?>)['tools']! as List<Object?>;
+    expect(
+      list2.cast<Map<String, Object?>>().map((t) => t['name']),
+      containsAll(<String>['create_entry', 'append_entry']),
+    );
+  }, skip: skip);
+
+  test('ask_diary：检索+模型综合回答（stub 模型）', () async {
+    final server = await buildServer(answerer: _StubAnswerer());
+    final result = await call(server, 'ask_diary', <String, Object?>{
+      'question': '去了哪里',
+    });
+    expect(result['isError'], isNull);
+    final payload = jsonDecode(textOf(result)) as Map<String, Object?>;
+    expect(payload['answer'], contains('西湖'));
+    expect(payload['sources'], isNotEmpty);
+  }, skip: skip);
+
+  test('agent_ask：工具循环两步后给最终回答；越权工具报错', () async {
+    var step = 0;
+    final server = await buildServer(
+      completer: (prompt) async {
+        step++;
+        return step == 1
+            ? '{"tool":"search_diary","args":{"query":"西湖"}}'
+            : '{"answer":"最终回答"}';
+      },
+    );
+    final result = await call(server, 'agent_ask', <String, Object?>{
+      'question': '去了哪里',
+    });
+    expect(textOf(result), '最终回答');
+    expect(step, 2);
+
+    final bad = await buildServer(
+      completer: (prompt) async => '{"tool":"create_entry","args":{}}',
+    );
+    final denied = await call(bad, 'agent_ask', <String, Object?>{
+      'question': '写一篇',
+    });
+    expect(denied['isError'], true);
+  }, skip: skip);
+
+  test('写入工具：默认拒绝；allowWrite + 读写连接才落库', () async {
+    final gated = await buildServer();
+    final denied = await gated.handle(<String, Object?>{
+      'jsonrpc': '2.0',
+      'id': 9,
+      'method': 'tools/call',
+      'params': <String, Object?>{
+        'name': 'create_entry',
+        'arguments': <String, Object?>{'title': 't', 'body': 'b'},
+      },
+    });
+    expect(denied!['error'], isNotNull, reason: '未开启写入时工具不存在');
+    expect(
+      (denied['error']! as Map<String, Object?>)['code'],
+      -32602,
+    );
+
+    final writable = McpServer(
+      libraryRoot: libraryRoot,
+      entries: setupEntries,
+      attachments: setupAttachments,
+      tags: setupTags,
+      store: setupStore,
+      allowWrite: true,
+    );
+    final created = await call(writable, 'create_entry', <String, Object?>{
+      'title': 'MCP 写的',
+      'body': '正文',
+      'date': '2026-12-08',
+    });
+    final id = (jsonDecode(textOf(created)) as Map<String, Object?>)['id']! as String;
+    expect(setupEntries.findById(id)?.title, 'MCP 写的');
+    final appended = await call(writable, 'append_entry', <String, Object?>{
+      'id': id,
+      'text': '追加一段',
+    });
+    expect(appended['isError'], isNull);
+    expect(setupEntries.findById(id)?.bodyMd, contains('追加一段'));
+  }, skip: skip);
+
   test('只读边界：MCP 连接写库直接抛错', () async {
     await buildServer();
     expect(
@@ -380,6 +492,31 @@ void main() {
       throwsA(isA<SqliteException>()),
     );
   }, skip: skip);
+}
+
+class _StubAnswerer implements Answerer {
+  @override
+  String get modelId => 'stub';
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<String> complete(String prompt) async => '{"queries":["西湖"]}';
+
+  @override
+  Stream<String> streamAnswer({
+    required String question,
+    required List<AnswerSource> sources,
+    List<AnswerTurn> history = const <AnswerTurn>[],
+  }) async* {
+    yield '去了西湖边散步。[2026-11-01-杭州]';
+  }
+
+  @override
+  Stream<String> streamPrompt(String prompt) async* {
+    yield 'stub';
+  }
 }
 
 String? _locateSqlite3() {

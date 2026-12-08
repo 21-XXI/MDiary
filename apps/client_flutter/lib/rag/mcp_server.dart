@@ -8,6 +8,8 @@ import '../data/attachment_store.dart';
 import '../data/entry_repository.dart';
 import '../data/models.dart';
 import '../data/tag_repository.dart';
+import 'answer.dart';
+import 'chat.dart';
 import 'rag_service.dart';
 
 /// MCP server（JSON-RPC 2.0 over stdio）：把日记库以**只读工具**暴露给通用 agent。
@@ -24,6 +26,10 @@ class McpServer {
     required this.tags,
     required this.store,
     this.rag,
+    this.allowWrite = false,
+    this.answerer,
+    this.completer,
+    this.agentMaxSteps = 3,
   });
 
   final String libraryRoot;
@@ -34,6 +40,16 @@ class McpServer {
 
   /// 索引不存在时为 null：search_diary / get_daily_report 的表路径降级或报错。
   final RagService? rag;
+
+  /// 写入工具（create_entry/append_entry）默认关闭；CLI --allow-write 显式开启。
+  final bool allowWrite;
+
+  /// ask_diary / agent_ask 用的模型（默认本地 Ollama）；测试可注入。
+  final Answerer? answerer;
+  final Future<String> Function(String prompt)? completer;
+
+  /// agent_ask 工具循环步数上限。
+  final int agentMaxSteps;
 
   static const String defaultProtocolVersion = '2024-11-05';
   static const Set<String> knownProtocolVersions = <String>{
@@ -139,8 +155,139 @@ class McpServer {
         return _getDailyReport(args);
       case 'list_tags':
         return _listTags();
+      case 'ask_diary':
+        return _askDiary(args);
+      case 'agent_ask':
+        return _agentAsk(args);
+      case 'create_entry':
+        return _createEntry(args);
+      case 'append_entry':
+        return _appendEntry(args);
     }
     throw McpToolError('Unknown tool: $name');
+  }
+
+  // ─────────────────────────── 综合回答 / agent 循环 / 写入 ───────────────────────────
+
+  Future<String> _askDiary(Map<String, Object?> args) async {
+    final question = args['question'];
+    if (question is! String || question.trim().isEmpty) {
+      throw McpToolError('question 必填（非空字符串）');
+    }
+    final service = rag;
+    if (service == null) {
+      throw McpToolError('RAG 索引未建立：先在应用里「重建索引」');
+    }
+    final reply = await RagChat(
+      search: (query, k) => service.search(query, k: k),
+      answerer: answerer ?? OllamaAnswerer(),
+    ).ask(question: question.trim());
+    final buffer = StringBuffer();
+    await for (final chunk in reply.answer) {
+      buffer.write(chunk);
+    }
+    return jsonEncode(<String, Object?>{
+      'answer': buffer.toString(),
+      'queries': reply.queries,
+      'sources': <String>[for (final hit in reply.sources) hit.label],
+    });
+  }
+
+  /// 受限工具循环（ReAct）：模型每步输出 {"tool","args"} 或 {"answer"}；
+  /// 只允许只读工具，步数上限 [agentMaxSteps]。
+  Future<String> _agentAsk(Map<String, Object?> args) async {
+    final question = args['question'];
+    if (question is! String || question.trim().isEmpty) {
+      throw McpToolError('question 必填（非空字符串）');
+    }
+    final complete =
+        completer ?? (prompt) => (answerer ?? OllamaAnswerer()).complete(prompt);
+    const protocol =
+        '你是日记库 agent。可用工具：search_diary{"query","k"} / '
+        'get_entry{"id"或"date"} / get_soul{}。'
+        '每步只输出一个 JSON：{"tool":"工具名","args":{...}} 或 '
+        '{"answer":"最终中文回答"}。不要输出其它内容。';
+    final observations = StringBuffer();
+    for (var step = 0; step < agentMaxSteps; step++) {
+      final raw = await complete(
+        '$protocol\n\n问题：$question\n'
+        '${observations.isEmpty ? '' : '已有观察：\n$observations'}',
+      );
+      final decoded = _firstJson(raw);
+      if (decoded == null) {
+        throw McpToolError('agent 模型没有返回合法 JSON');
+      }
+      final answer = decoded['answer'];
+      if (answer is String && answer.trim().isNotEmpty) return answer.trim();
+      final tool = decoded['tool'];
+      if (tool is! String || !_readToolNames.contains(tool)) {
+        throw McpToolError('agent 请求了不可用工具：$tool');
+      }
+      final toolArgs = decoded['args'] is Map<String, Object?>
+          ? decoded['args']! as Map<String, Object?>
+          : <String, Object?>{};
+      final result = await _dispatch(tool, toolArgs);
+      observations.writeln(
+        '[$tool] ${result.length > 1500 ? result.substring(0, 1500) : result}',
+      );
+    }
+    throw McpToolError('agent 在 $agentMaxSteps 步内没有给出最终回答');
+  }
+
+  static Map<String, dynamic>? _firstJson(String raw) {
+    final start = raw.indexOf('{');
+    final end = raw.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try {
+      final decoded = jsonDecode(raw.substring(start, end + 1));
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String _createEntry(Map<String, Object?> args) {
+    if (!allowWrite) {
+      throw McpToolError('写入未启用：MCP 启动加 --allow-write');
+    }
+    final title = args['title'] is String ? args['title']! as String : '';
+    final body = args['body'] is String ? args['body']! as String : '';
+    final date = args['date'] == null
+        ? DateTime.now()
+        : _parseDate(args['date'], 'date');
+    final entry = entries.create(
+      deviceId: 'mcp',
+      date: date,
+      title: title,
+      body: body,
+    );
+    return jsonEncode(<String, Object?>{
+      'id': entry.id,
+      'date': ChunkerDate.format(entry.entryDate),
+    });
+  }
+
+  String _appendEntry(Map<String, Object?> args) {
+    if (!allowWrite) {
+      throw McpToolError('写入未启用：MCP 启动加 --allow-write');
+    }
+    final id = args['id'];
+    final text = args['text'];
+    if (id is! String || text is! String || text.trim().isEmpty) {
+      throw McpToolError('id 与 text 必填');
+    }
+    final entry = entries.findById(id.trim());
+    if (entry == null || entry.isDeleted) {
+      throw McpToolError('条目不存在（或已在回收站）');
+    }
+    final saved = entries.saveContent(
+      entry.id,
+      body: '${entry.bodyMd.trimRight()}\n\n$text',
+    );
+    return jsonEncode(<String, Object?>{
+      'id': saved.id,
+      'updated_at': saved.updatedAt.toIso8601String(),
+    });
   }
 
   // ─────────────────────────── 工具实现 ───────────────────────────
@@ -293,7 +440,7 @@ class McpServer {
         'error': <String, Object?>{'code': code, 'message': message},
       };
 
-  static const Set<String> _toolNames = <String>{
+  static const Set<String> _readToolNames = <String>{
     'search_diary',
     'get_entry',
     'get_attachment',
@@ -302,8 +449,75 @@ class McpServer {
     'list_tags',
   };
 
+  Set<String> get _toolNames => <String>{
+    ..._readToolNames,
+    'ask_diary',
+    'agent_ask',
+    if (allowWrite) ...<String>{'create_entry', 'append_entry'},
+  };
+
   /// tools/list 的描述符（JSON Schema 入参）。
-  static const List<Map<String, Object?>> toolDescriptors = <Map<String, Object?>>[
+  List<Map<String, Object?>> get toolDescriptors => <Map<String, Object?>>[
+    ..._readDescriptors,
+    <String, Object?>{
+      'name': 'ask_diary',
+      'annotations': <String, Object?>{'readOnlyHint': true},
+      'description':
+          '综合回答：先混合检索再让模型带引用作答（JSON：answer/queries/sources）。'
+          '需要本机 Ollama 交互模型；比 search_diary 慢但直接给结论。',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'question': <String, Object?>{'type': 'string'},
+        },
+        'required': <String>['question'],
+      },
+    },
+    <String, Object?>{
+      'name': 'agent_ask',
+      'annotations': <String, Object?>{'readOnlyHint': true},
+      'description':
+          '受限工具循环 agent：模型自主决定检索/取全文/读档案，最多 agentMaxSteps 步，'
+          '返回最终中文回答。只允许只读工具。',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'question': <String, Object?>{'type': 'string'},
+        },
+        'required': <String>['question'],
+      },
+    },
+    if (allowWrite) ...<Map<String, Object?>>[
+      <String, Object?>{
+        'name': 'create_entry',
+        'annotations': <String, Object?>{'readOnlyHint': false},
+        'description': '新建一篇日记（需 --allow-write）。返回 id 与日期。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'title': <String, Object?>{'type': 'string'},
+            'body': <String, Object?>{'type': 'string'},
+            'date': <String, Object?>{'type': 'string', 'description': 'YYYY-MM-DD'},
+          },
+        },
+      },
+      <String, Object?>{
+        'name': 'append_entry',
+        'annotations': <String, Object?>{'readOnlyHint': false},
+        'description': '向已有日记正文追加一段（需 --allow-write）。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'id': <String, Object?>{'type': 'string'},
+            'text': <String, Object?>{'type': 'string'},
+          },
+          'required': <String>['id', 'text'],
+        },
+      },
+    ],
+  ];
+
+  static const List<Map<String, Object?>> _readDescriptors = <Map<String, Object?>>[
     <String, Object?>{
       'name': 'search_diary',
       'annotations': <String, Object?>{'readOnlyHint': true},
