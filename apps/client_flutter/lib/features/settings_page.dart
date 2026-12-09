@@ -1116,7 +1116,7 @@ class _ModelsCard extends StatelessWidget {
           Row(
             children: <Widget>[
               SizedBox(
-                width: 170,
+                width: 140,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -1153,6 +1153,39 @@ class _ModelsCard extends StatelessWidget {
                       ),
                   ],
                   onChanged: (value) => state.setRoleProfile(
+                    role,
+                    value == null || value == '__none__' ? null : value,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey(
+                    'fb-${role.name}-${registry.fallbackRoles[role]}',
+                  ),
+                  initialValue:
+                      registry.byId(registry.fallbackRoles[role]) == null
+                      ? '__none__'
+                      : registry.fallbackRoles[role]!,
+                  isDense: true,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                    labelText: '备用',
+                  ),
+                  items: <DropdownMenuItem<String>>[
+                    const DropdownMenuItem<String>(
+                      value: '__none__',
+                      child: Text('无'),
+                    ),
+                    for (final profile in registry.profiles)
+                      DropdownMenuItem<String>(
+                        value: profile.id,
+                        child: Text(profile.name),
+                      ),
+                  ],
+                  onChanged: (value) => state.setRoleFallback(
                     role,
                     value == null || value == '__none__' ? null : value,
                   ),

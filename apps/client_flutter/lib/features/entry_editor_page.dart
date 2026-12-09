@@ -413,6 +413,11 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                       ],
                     ),
                     IconButton(
+                      tooltip: '任务进度（勾选 checkbox）',
+                      onPressed: _showTasks,
+                      icon: const Icon(Icons.checklist_outlined),
+                    ),
+                    IconButton(
                       tooltip: '符号与公式',
                       onPressed: () => showSymbolPalette(context, _bodyController),
                       icon: const Icon(Icons.functions),
@@ -691,6 +696,79 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           _state.entryRepo.findById(widget.entry.id)?.bodyMd ??
           _bodyController.text;
     });
+  }
+
+  /// 任务进度：解析正文 `- [ ]` / `- [x]`，勾选即改写正文并立即落库。
+  Future<void> _showTasks() async {
+    final pattern = RegExp(r'^(\s*[-*+] \[)([ xX])(\])', multiLine: true);
+    var text = _bodyController.text;
+    if (pattern.allMatches(text).isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('正文里没有 - [ ] / - [x] 任务')),
+      );
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final matches = pattern.allMatches(text).toList();
+          final done = matches.where((m) => m.group(2) != ' ').length;
+          return AlertDialog(
+            title: Text('任务进度 $done/${matches.length}'),
+            content: SizedBox(
+              width: 480,
+              child: ListView(
+                shrinkWrap: true,
+                children: <Widget>[
+                  for (var i = 0; i < matches.length; i++)
+                    CheckboxListTile(
+                      dense: true,
+                      value: matches[i].group(2) != ' ',
+                      title: Text(
+                        text
+                            .substring(
+                              matches[i].end,
+                              _lineEnd(text, matches[i].end),
+                            )
+                            .trim(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onChanged: (value) {
+                        final m = matches[i];
+                        final pos = m.start + m.group(1)!.length;
+                        text = text.replaceRange(
+                          pos,
+                          pos + 1,
+                          value == true ? 'x' : ' ',
+                        );
+                        setDialogState(() {});
+                      },
+                    ),
+                ],
+              ),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('关闭'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (text != _bodyController.text) {
+      _bodyController.text = text;
+      _state.draftChanged(body: text, immediate: true);
+    }
+  }
+
+  static int _lineEnd(String text, int from) {
+    final i = text.indexOf('\n', from);
+    return i < 0 ? text.length : i;
   }
 
   void _openAttachment(Attachment attachment, String? local) {

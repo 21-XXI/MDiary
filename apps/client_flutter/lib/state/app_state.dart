@@ -203,6 +203,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
   void removeModelProfile(String id) => models.removeModelProfile(id);
   void setRoleProfile(ModelRole role, String? profileId) =>
       models.setRoleProfile(role, profileId);
+  void setRoleFallback(ModelRole role, String? profileId) =>
+      models.setRoleFallback(role, profileId);
   Future<String?> testModelProfile(ModelProfile profile) =>
       models.testModelProfile(profile);
   Future<String> completeForRole(ModelRole role, String prompt) =>

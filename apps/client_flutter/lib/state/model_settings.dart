@@ -76,6 +76,9 @@ class ModelSettingsController extends ChangeNotifier {
   void setRoleProfile(ModelRole role, String? profileId) =>
       saveModelRegistry(_modelRegistry.withRole(role, profileId));
 
+  void setRoleFallback(ModelRole role, String? profileId) =>
+      saveModelRegistry(_modelRegistry.withFallback(role, profileId));
+
   void updateRagSettings(RagSettings next) {
     final embedChanged =
         next.embedModel != _ragSettings.embedModel ||
