@@ -1,7 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:path/path.dart' as p;
+
+import 'material_reader.dart';
 
 /// 一天里的一篇附加笔记。
 class SegmentNote {
@@ -54,39 +55,19 @@ class DiarySegmenter {
   final int maxChars;
 
   Future<SegmentPlan> planDirectory(String directory) async {
-    final root = Directory(directory);
-    if (!await root.exists()) {
-      throw const SegmenterException('文件夹不存在');
-    }
-    final files = <File>[];
-    await for (final entity in root.list(recursive: true, followLinks: false)) {
-      if (entity is! File) continue;
-      final lower = entity.path.toLowerCase();
-      if (!lower.endsWith('.md') && !lower.endsWith('.txt')) continue;
-      final stat = await entity.stat();
-      if (stat.size > 2 * 1024 * 1024) continue;
-      files.add(entity);
-      if (files.length >= maxFiles) break;
-    }
-    if (files.isEmpty) {
-      throw const SegmenterException('这个文件夹里没有 .md / .txt');
-    }
-    files.sort((a, b) => a.path.compareTo(b.path));
-    final buffer = StringBuffer();
-    final names = <String>{};
-    for (final file in files) {
-      final text = await file.readAsString();
-      final relative = p.relative(file.path, from: root.path);
-      names.add(p.basename(file.path));
-      buffer
-        ..writeln('===== 文件：$relative =====')
-        ..writeln(text)
-        ..writeln();
-      if (buffer.length > maxChars) break;
-    }
-    final prompt = _buildPrompt(buffer.toString(), files.length);
+    // 多格式一键读取（md/txt/pdf/docx/html/代码/表格…），不再限定 .md/.txt。
+    final read = await readMaterials(
+      directory,
+      maxFiles: maxFiles,
+      maxChars: maxChars,
+    );
+    final prompt = _buildPrompt(read.text, read.files.length);
     final raw = await complete(prompt);
-    return parsePlan(raw, availableAttachments: names);
+    final plan = parsePlan(raw, availableAttachments: read.names);
+    return SegmentPlan(
+      days: plan.days,
+      warnings: <String>[...read.warnings, ...plan.warnings],
+    );
   }
 
   static String _buildPrompt(String material, int fileCount) {

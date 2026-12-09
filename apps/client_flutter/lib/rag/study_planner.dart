@@ -1,0 +1,71 @@
+import 'diary_segmenter.dart';
+import 'material_reader.dart';
+import 'skill_prompts.g.dart';
+
+/// 学习计划参数。
+class StudyPlanParams {
+  const StudyPlanParams({
+    required this.startDate,
+    this.days = 7,
+    this.hoursPerDay = 2,
+    this.focus = '',
+  });
+
+  final DateTime startDate;
+  final int days;
+  final double hoursPerDay;
+  final String focus;
+}
+
+/// 把学习资料排成按日期的学习计划（任务体），复用分词导入的 days 解析与警告。
+class StudyPlanner {
+  StudyPlanner({required this.complete});
+
+  final Future<String> Function(String prompt) complete;
+
+  Future<SegmentPlan> plan({
+    String? directory,
+    String? text,
+    required StudyPlanParams params,
+  }) async {
+    if (params.days < 1 || params.days > 60) {
+      throw const SegmenterException('days 必须在 1–60');
+    }
+    if (params.hoursPerDay < 0.5 || params.hoursPerDay > 8) {
+      throw const SegmenterException('hours_per_day 必须在 0.5–8');
+    }
+    String material;
+    var names = const <String>{};
+    final warnings = <String>[];
+    if (text != null && text.trim().isNotEmpty) {
+      material = text;
+    } else if (directory != null) {
+      final read = await readMaterials(directory);
+      material = read.text;
+      names = read.names;
+      warnings.addAll(read.warnings);
+    } else {
+      throw const SegmenterException('需要 folder 或 text 材料');
+    }
+    if (material.trim().isEmpty) {
+      throw const SegmenterException('材料为空');
+    }
+    final start = params.startDate;
+    final startText =
+        '${start.year}-${start.month.toString().padLeft(2, '0')}-'
+        '${start.day.toString().padLeft(2, '0')}';
+    final prompt =
+        '$plannerSkillMarkdown\n\n'
+        '===== 参数 =====\n'
+        'start_date=$startText\ndays=${params.days}\n'
+        'hours_per_day=${params.hoursPerDay}\n'
+        '${params.focus.trim().isEmpty ? '' : 'focus=${params.focus.trim()}\n'}'
+        '\n===== 材料 =====\n$material';
+    final raw = await complete(prompt);
+    final plan = DiarySegmenter.parsePlan(raw, availableAttachments: names);
+    return SegmentPlan(
+      days: plan.days,
+      warnings: <String>[...warnings, ...plan.warnings],
+    );
+  }
+}

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -11,6 +12,7 @@ import '../data/tag_repository.dart';
 import 'answer.dart';
 import 'chat.dart';
 import 'rag_service.dart';
+import 'study_planner.dart';
 
 /// MCP server（JSON-RPC 2.0 over stdio）：把日记库以**只读工具**暴露给通用 agent。
 ///
@@ -163,8 +165,95 @@ class McpServer {
         return _createEntry(args);
       case 'append_entry':
         return _appendEntry(args);
+      case 'plan_study':
+        return _planStudy(args);
     }
     throw McpToolError('Unknown tool: $name');
+  }
+
+  /// 学习资料 → 按日期的学习计划 → 导入**当前库**（需 --allow-write）。
+  Future<String> _planStudy(Map<String, Object?> args) async {
+    if (!allowWrite) {
+      throw McpToolError('写入未启用：MCP 启动加 --allow-write');
+    }
+    final folder = args['folder'];
+    final text = args['text'];
+    final start = _parseDate(args['start_date'], 'start_date');
+    var days = 7;
+    if (args['days'] is num) days = (args['days']! as num).toInt();
+    var hours = 2.0;
+    if (args['hours_per_day'] is num) {
+      hours = (args['hours_per_day']! as num).toDouble();
+    }
+    final planner = StudyPlanner(
+      complete:
+          completer ?? (prompt) => (answerer ?? OllamaAnswerer()).complete(prompt),
+    );
+    final plan = await planner.plan(
+      directory: folder is String ? folder : null,
+      text: text is String ? text : null,
+      params: StudyPlanParams(
+        startDate: start,
+        days: days,
+        hoursPerDay: hours,
+        focus: args['focus'] is String ? args['focus']! as String : '',
+      ),
+    );
+    final imported = <String>[];
+    for (final day in plan.days) {
+      final entry = entries.create(
+        deviceId: 'mcp-plan',
+        date: day.date,
+        title: day.title,
+        body: day.body,
+      );
+      tags.setTags(entry.id, day.tags);
+      var body = day.body;
+      for (final name in day.attachments) {
+        final source = folder is String ? _findInFolder(folder, name) : null;
+        if (source == null) continue;
+        final blob = await store.storeFile(source.path);
+        attachments.insert(
+          entryId: entry.id,
+          sha256: blob.sha256,
+          filename: name,
+          mime: 'application/octet-stream',
+          sizeBytes: blob.sizeBytes,
+        );
+        body = '${body.trimRight()}\n\n![$name](assets/${blob.sha256}${blob.ext})';
+      }
+      for (final note in day.notes) {
+        final blob = await store.storeBytes(
+          Uint8List.fromList(utf8.encode(note.body)),
+          note.filename,
+        );
+        attachments.insert(
+          entryId: entry.id,
+          sha256: blob.sha256,
+          filename: note.filename,
+          mime: 'text/x-mdiary-note',
+          sizeBytes: blob.sizeBytes,
+        );
+        body =
+            '${body.trimRight()}\n- [${note.filename}](assets/${blob.sha256}.md)';
+      }
+      if (body != day.body) entries.saveContent(entry.id, body: body);
+      imported.add(ChunkerDate.format(day.date));
+    }
+    return jsonEncode(<String, Object?>{
+      'imported': imported.length,
+      'dates': imported,
+      'warnings': plan.warnings,
+    });
+  }
+
+  static File? _findInFolder(String folder, String name) {
+    final root = Directory(folder);
+    if (!root.existsSync()) return null;
+    for (final entity in root.listSync(recursive: true, followLinks: false)) {
+      if (entity is File && p.basename(entity.path) == name) return entity;
+    }
+    return null;
   }
 
   // ─────────────────────────── 综合回答 / agent 循环 / 写入 ───────────────────────────
@@ -453,7 +542,7 @@ class McpServer {
     ..._readToolNames,
     'ask_diary',
     'agent_ask',
-    if (allowWrite) ...<String>{'create_entry', 'append_entry'},
+    if (allowWrite) ...<String>{'create_entry', 'append_entry', 'plan_study'},
   };
 
   /// tools/list 的描述符（JSON Schema 入参）。
@@ -512,6 +601,37 @@ class McpServer {
             'text': <String, Object?>{'type': 'string'},
           },
           'required': <String>['id', 'text'],
+        },
+      },
+      <String, Object?>{
+        'name': 'plan_study',
+        'annotations': <String, Object?>{'readOnlyHint': false},
+        'description':
+            '学习资料一键排成按日期的学习计划并导入当前库（需 --allow-write）。'
+            'folder 与 text 二选一；返回导入日期列表与警告。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'folder': <String, Object?>{
+              'type': 'string',
+              'description': '材料文件夹（多格式）',
+            },
+            'text': <String, Object?>{'type': 'string', 'description': '粘贴材料'},
+            'start_date': <String, Object?>{
+              'type': 'string',
+              'description': 'YYYY-MM-DD',
+            },
+            'days': <String, Object?>{
+              'type': 'integer',
+              'description': '1–60，默认 7',
+            },
+            'hours_per_day': <String, Object?>{
+              'type': 'number',
+              'description': '0.5–8，默认 2',
+            },
+            'focus': <String, Object?>{'type': 'string'},
+          },
+          'required': <String>['start_date'],
         },
       },
     ],

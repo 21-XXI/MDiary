@@ -13,6 +13,7 @@ enum ModelRole {
   segment,
   memory,
   embed,
+  plan,
 }
 
 extension ModelRoleInfo on ModelRole {
@@ -24,6 +25,7 @@ extension ModelRoleInfo on ModelRole {
     ModelRole.segment => '分词切分',
     ModelRole.memory => '记忆对话',
     ModelRole.embed => '向量索引',
+    ModelRole.plan => '学习计划排期',
   };
 
   String get hint => switch (this) {
@@ -32,6 +34,7 @@ extension ModelRoleInfo on ModelRole {
     ModelRole.segment => '把文件夹资料切成日记',
     ModelRole.memory => '带 skill 的记忆对话',
     ModelRole.embed => '切片 embedding（仅本地）',
+    ModelRole.plan => '学习资料排成按日期的学习计划',
   };
 }
 
@@ -134,7 +137,13 @@ class ModelRegistry {
     return null;
   }
 
-  ModelProfile? profileFor(ModelRole role) => byId(roleProfiles[role]);
+  ModelProfile? profileFor(ModelRole role) {
+    final direct = byId(roleProfiles[role]);
+    if (direct != null) return direct;
+    // plan 未配置时回退 segment（同为长材料结构化任务）。
+    if (role == ModelRole.plan) return byId(roleProfiles[ModelRole.segment]);
+    return null;
+  }
 
   ModelProfile? fallbackFor(ModelRole role) => byId(fallbackRoles[role]);
 

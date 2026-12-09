@@ -1,0 +1,20 @@
+{
+  "days": [
+    {
+      "date": "2026-12-09",
+      "title": "D1 · Dart 异步基础",
+      "body": "## 目标\n理解 Future/Stream 与事件循环。\n## 任务\n- [ ] 读 dart-async.md 第 1–2 节（40 分钟）\n- [ ] 写 3 个 Future 小练习（30 分钟）\n## 产出\n一篇异步笔记。\n",
+      "tags": ["学习计划", "Dart"],
+      "attachments": ["dart-async.md"],
+      "notes": []
+    },
+    {
+      "date": "2026-12-10",
+      "title": "D2 · Stream 与复习",
+      "body": "## 目标\n掌握 Stream 订阅与广播。\n## 任务\n- [ ] 读 dart-async.md 第 3 节（40 分钟）\n- [ ] 实现一个计数 Stream（30 分钟）\n## 复习\n- [ ] 回顾 D1 的 Future 练习（15 分钟）\n## 产出\n计数 Stream 示例。\n",
+      "tags": ["学习计划", "Dart"],
+      "attachments": ["dart-async.md"],
+      "notes": []
+    }
+  ]
+}
