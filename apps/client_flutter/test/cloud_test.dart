@@ -136,4 +136,129 @@ void main() {
       expect(result.tags, <String>['工作']);
     });
   });
+
+  group('思考型模型（v2.9.2）', () {
+    HttpServer? server;
+    var requests = <Map<String, dynamic>>[];
+
+    Future<CloudConfig> start(
+      Future<void> Function(HttpRequest, Map<String, dynamic>) handler,
+    ) async {
+      requests = <Map<String, dynamic>>[];
+      final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server = http;
+      http.listen((request) async {
+        if (request.uri.path.endsWith('/models')) {
+          request.response.statusCode = 200;
+          request.response.write('{"data":[]}');
+          await request.response.close();
+          return;
+        }
+        final body = await utf8.decoder.bind(request).join();
+        final payload = jsonDecode(body) as Map<String, dynamic>;
+        requests.add(payload);
+        await handler(request, payload);
+      });
+      return CloudConfig(
+        baseUrl: 'http://127.0.0.1:${http.port}/v1',
+        model: 'reasoning-test',
+        apiKey: 'sk-test',
+      );
+    }
+
+    tearDown(() async {
+      await server?.close(force: true);
+      server = null;
+    });
+
+    void reply(HttpRequest request, Map<String, Object?> message, String finish) {
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode(<String, Object>{
+          'choices': <Object>[
+            <String, Object>{'message': message, 'finish_reason': finish},
+          ],
+        }),
+      );
+    }
+
+    test('默认带 thinking:disabled，正文直接可读', () async {
+      final config = await start((request, payload) async {
+        reply(request, <String, Object?>{
+          'content': '计划好了',
+          'reasoning_content': '',
+        }, 'stop');
+        await request.response.close();
+      });
+      final text = await CloudCompleter(config).complete('排个计划');
+      expect(text, '计划好了');
+      expect(requests.single['max_tokens'], CloudCompleter.defaultMaxTokens);
+      expect(
+        requests.single['thinking'],
+        <String, String>{'type': 'disabled'},
+        reason: '思考型模型必须关掉 thinking 才有正文',
+      );
+    });
+
+    test('正文为空且 finish_reason=length：自动加大预算重发', () async {
+      final config = await start((request, payload) async {
+        final maxTokens = payload['max_tokens'] as int? ?? 0;
+        if (maxTokens < 12000) {
+          reply(request, <String, Object?>{
+            'content': '',
+            'reasoning_content': '先想想材料怎么排…',
+          }, 'length');
+        } else {
+          reply(request, <String, Object?>{'content': '{"days":[]}'}, 'stop');
+        }
+        await request.response.close();
+      });
+      final text = await CloudCompleter(config).complete('排个计划');
+      expect(text, '{"days":[]}');
+      expect(requests, hasLength(2));
+      expect(requests.first['max_tokens'], CloudCompleter.defaultMaxTokens);
+      expect(requests.last['max_tokens'], CloudCompleter.maxBudget);
+    });
+
+    test('服务端不认 thinking（400）→ 退回不带参数的请求', () async {
+      var rejected = 0;
+      final config = await start((request, payload) async {
+        if (payload.containsKey('thinking')) {
+          rejected++;
+          request.response.statusCode = 400;
+          request.response.write(
+            jsonEncode(<String, Object>{
+              'error': <String, String>{'message': 'Unrecognized field: thinking'},
+            }),
+          );
+        } else {
+          reply(request, <String, Object?>{'content': '退回后正常'}, 'stop');
+        }
+        await request.response.close();
+      });
+      final text = await CloudCompleter(config).complete('你好');
+      expect(text, '退回后正常');
+      expect(rejected, 1);
+      expect(requests.first.containsKey('thinking'), isTrue);
+      expect(requests.last.containsKey('thinking'), isFalse);
+    });
+
+    test('空正文且没有截断：报清楚原因，不再只说「空内容」', () async {
+      final config = await start((request, payload) async {
+        reply(request, <String, Object?>{'content': '  '}, 'stop');
+        await request.response.close();
+      });
+      await expectLater(
+        CloudCompleter(config).complete('你好'),
+        throwsA(
+          isA<CloudUnavailable>().having(
+            (error) => error.message,
+            'message',
+            contains('空内容'),
+          ),
+        ),
+      );
+      expect(requests, hasLength(1), reason: '不是预算问题就不要重发');
+    });
+  });
 }

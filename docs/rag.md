@@ -282,6 +282,18 @@ qwen3:8b 约 10.5 tok/s、TTFT 0.8 s，30% CPU / 70% GPU 混合推理；bge-m3 1
 （`CloudAnswerer` 流式 SSE、`CloudSummarizer` 非流式 JSON），`AppState.cloudConfig`
 决定用云端还是本地。
 
+### 15.1 思考型模型（v2.9.2）
+
+混元 `hy4-flash`、`deepseek-r1` 这类模型会先输出 `reasoning_content` 再输出正文。
+请求不带参数时，`max_tokens` 可能全被思考吃掉，正文为空、`finish_reason=length`——
+界面只会看到「云端返回了空内容」。现在：
+
+- 所有 `chat/completions` 请求默认带 `thinking: {type: "disabled"}`；
+  服务端不认（400）时自动退回不带参数的请求，并按地址记住，不再重复试；
+- 非流式补全默认 `max_tokens=4096`；若仍因 `finish_reason=length` 为空，按 ×3 自动重发
+  （上限 12288），仍失败才报错，并说明是「思考吃预算」还是「模型没说话」；
+- 学习计划的材料预算单独收紧（8 万字、单文件 2.5 万字），截断提示写进 prompt 与卡片。
+
 ## 16. 已知限制（现行）
 
 - 向量检索是暴力扫描，单库 > 5 万切片会变慢（量级触发换 sqlite-vec）；

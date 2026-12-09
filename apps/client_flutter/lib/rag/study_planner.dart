@@ -19,9 +19,20 @@ class StudyPlanParams {
 
 /// 把学习资料排成按日期的学习计划（任务体），复用分词导入的 days 解析与警告。
 class StudyPlanner {
-  StudyPlanner({required this.complete});
+  StudyPlanner({
+    required this.complete,
+    this.maxChars = 80000,
+    this.maxCharsPerFile = 25000,
+  });
 
   final Future<String> Function(String prompt) complete;
+
+  /// 送进模型的材料预算（字符）。一份教材 PDF 动辄十万字，全塞进去会直接顶爆
+  /// 云端上下文（实测 27 万字 ≈ 8.8 万 tokens）。默认按 8 万字（约 2.7 万 tokens）截断。
+  final int maxChars;
+
+  /// 单份文件预算：防止一份大 PDF 吃掉全部材料额度。
+  final int maxCharsPerFile;
 
   Future<SegmentPlan> plan({
     String? directory,
@@ -40,7 +51,11 @@ class StudyPlanner {
     if (text != null && text.trim().isNotEmpty) {
       material = text;
     } else if (directory != null) {
-      final read = await readMaterials(directory);
+      final read = await readMaterials(
+        directory,
+        maxChars: maxChars,
+        maxCharsPerFile: maxCharsPerFile,
+      );
       material = read.text;
       names = read.names;
       warnings.addAll(read.warnings);
@@ -54,12 +69,16 @@ class StudyPlanner {
     final startText =
         '${start.year}-${start.month.toString().padLeft(2, '0')}-'
         '${start.day.toString().padLeft(2, '0')}';
+    final note = warnings.isEmpty
+        ? ''
+        : '\n（材料提示：${warnings.join('；')}）';
     final prompt =
         '$plannerSkillMarkdown\n\n'
         '===== 参数 =====\n'
         'start_date=$startText\ndays=${params.days}\n'
         'hours_per_day=${params.hoursPerDay}\n'
         '${params.focus.trim().isEmpty ? '' : 'focus=${params.focus.trim()}\n'}'
+        '$note'
         '\n===== 材料 =====\n$material';
     final raw = await complete(prompt);
     final plan = DiarySegmenter.parsePlan(raw, availableAttachments: names);

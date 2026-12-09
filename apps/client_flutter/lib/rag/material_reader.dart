@@ -38,10 +38,15 @@ class MaterialReadResult {
 
 /// 一键读取文件夹内多格式资料（md/txt/pdf/docx/html/代码/表格…），
 /// 拼成带文件头的材料文本；图片等二进制只留元数据行（文件名仍可作附件引用）。
+///
+/// [maxChars] 是**硬上限**：之前只判断「当前还没满就整份追加」，一个 10 万字的 PDF
+/// 就能把 20 万字预算顶到 27 万字，云端按 token 计费/限长时直接爆上下文。
+/// [maxCharsPerFile] > 0 时单份文件也截断，避免一份教材吃掉全部预算。
 Future<MaterialReadResult> readMaterials(
   String directory, {
   int maxFiles = 200,
   int maxChars = 200000,
+  int maxCharsPerFile = 0,
 }) async {
   final root = Directory(directory);
   if (!await root.exists()) {
@@ -64,6 +69,8 @@ Future<MaterialReadResult> readMaterials(
   final names = <String>{};
   final warnings = <String>[];
   final buffer = StringBuffer();
+  var truncated = false;
+  var fileTruncated = false;
   for (final file in paths) {
     final relative = p.relative(file.path, from: root.path);
     final name = p.basename(file.path);
@@ -97,14 +104,30 @@ Future<MaterialReadResult> readMaterials(
     files.add(
       MaterialFile(name: name, relative: relative, text: text, binary: binary),
     );
-    if (buffer.length < maxChars) {
+    if (maxCharsPerFile > 0 && text.length > maxCharsPerFile) {
+      text = '${text.substring(0, maxCharsPerFile)}\n…（本文件超长，只取前 $maxCharsPerFile 字）';
+      fileTruncated = true;
+    }
+    final remaining = maxChars - buffer.length;
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    final block = '===== 文件：$relative =====\n$text\n\n';
+    if (block.length <= remaining) {
+      buffer.write(block);
+    } else {
       buffer
-        ..writeln('===== 文件：$relative =====')
-        ..writeln(text)
-        ..writeln();
+        ..write(block.substring(0, remaining))
+        ..write('\n…（材料总长超过 $maxChars 字符，后面不再发送）\n');
+      truncated = true;
+      break;
     }
   }
-  if (buffer.length > maxChars) {
+  if (fileTruncated) {
+    warnings.add('有文件超过 $maxCharsPerFile 字符，只取了前面部分');
+  }
+  if (truncated) {
     warnings.add('材料超过 $maxChars 字符，超出部分不参与切分/排期');
   }
   return MaterialReadResult(

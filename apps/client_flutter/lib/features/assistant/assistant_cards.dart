@@ -138,6 +138,17 @@ class _ImportCardState extends State<ImportCard> {
     }
   }
 
+  /// 失败后原地重跑（模型/材料改好后不必重新选文件夹）。
+  Future<void> _retry() async {
+    _started = false;
+    widget.onUpdate(<String, Object?>{
+      ...widget.payload,
+      'status': 'running',
+      'error': null,
+    });
+    await _run();
+  }
+
   List<SegmentDay> _days() {
     final raw = widget.payload['plan'];
     if (raw is! List) return const <SegmentDay>[];
@@ -291,13 +302,33 @@ class _ImportCardState extends State<ImportCard> {
                 child: LinearProgressIndicator(minHeight: 3),
               ),
             if (status == 'error')
-              Text(
-                '${widget.payload['error']}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.error,
-                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '${widget.payload['error']}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _retry,
+                    child: const Text('重试'),
+                  ),
+                ],
               ),
             if (status == 'preview') ...<Widget>[
+              if (widget.payload['warnings'] is List &&
+                  (widget.payload['warnings']! as List).isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '提示：${(widget.payload['warnings']! as List).join('；')}',
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ),
               for (var i = 0; i < days.length; i++)
                 CheckboxListTile(
                   dense: true,

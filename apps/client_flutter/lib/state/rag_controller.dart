@@ -302,11 +302,22 @@ class RagController extends ChangeNotifier {
   Future<SegmentPlan> planStudy(
     String directory,
     StudyPlanParams params,
-  ) => StudyPlanner(
-    complete:
-        planCompleterOverride ??
-        ((prompt) => models.completeForRole(ModelRole.plan, prompt)),
-  ).plan(directory: directory, params: params);
+  ) async {
+    final planner = StudyPlanner(
+      complete:
+          planCompleterOverride ??
+          ((prompt) => models.completeForRole(ModelRole.plan, prompt)),
+    );
+    try {
+      final plan = await planner.plan(directory: directory, params: params);
+      _logAgent('plan', 1, true, '排期 ${plan.days.length} 天');
+      return plan;
+    } on Object catch (error) {
+      // 之前这里失败是静默的：卡片一句「云端返回了空内容」，日志里查不到原因。
+      _logAgent('plan', 1, false, '$error');
+      rethrow;
+    }
+  }
 
   /// 把（勾选/编辑后的）计划天导入**当前库**：条目+标签+附件+notes。
   Future<int> importPlanDays(

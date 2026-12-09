@@ -111,6 +111,22 @@ void main() {
     expect(read.names, containsAll(<String>['a.md', 'd.png']));
   });
 
+  test('readMaterials：maxChars 是硬上限（v2.9.2）', () async {
+    File(p.join(sandbox.path, 'a.md')).writeAsStringSync('甲' * 300);
+    File(p.join(sandbox.path, 'b.md')).writeAsStringSync('乙' * 300);
+    final read = await readMaterials(sandbox.path, maxChars: 200);
+    expect(read.text.length, lessThan(300), reason: '不能因为一份文件就顶穿预算');
+    expect(read.warnings.join(), contains('材料超过 200 字符'));
+    // 单份文件预算：一份大教材不吃掉全部额度
+    final capped = await readMaterials(
+      sandbox.path,
+      maxChars: 2000,
+      maxCharsPerFile: 50,
+    );
+    expect(capped.text, contains('本文件超长'));
+    expect(capped.warnings.join(), contains('只取了前面部分'));
+  });
+
   test('StudyPlanner：参数校验 + 排期解析 + 警告合并', () async {
     final planner = StudyPlanner(
       complete: (prompt) async {

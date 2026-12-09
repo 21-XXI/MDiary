@@ -49,6 +49,116 @@ class CloudUnavailable implements Exception {
   String toString() => message;
 }
 
+/// 云端返回的一条消息：正文 + 思考过程（思考型模型才有）+ 结束原因。
+class CloudMessage {
+  const CloudMessage({
+    required this.content,
+    this.reasoning = '',
+    this.finishReason = '',
+  });
+
+  final String content;
+  final String reasoning;
+  final String finishReason;
+
+  bool get isEmpty => content.trim().isEmpty;
+
+  /// `finish_reason=length`：输出预算被吃完（思考型模型把预算花在 reasoning 上）。
+  bool get truncated => finishReason == 'length';
+}
+
+/// 已确认「不认识 thinking 参数」的服务地址（严格 OpenAI 兼容会直接 400）。
+final Set<String> _thinkingUnsupported = <String>{};
+
+/// 发一次 chat/completions。
+///
+/// 默认带 `thinking: {type: disabled}`：思考型模型（混元 hy4-flash、deepseek-r1 等）
+/// 会先把 max_tokens 全花在 `reasoning_content` 上，正文为空、`finish_reason=length`，
+/// 上层只能看到「云端返回了空内容」。服务端不认这个参数（400）时自动退回不带参数的请求。
+Future<HttpClientResponse> _postChat(
+  HttpClient client,
+  CloudConfig config,
+  Map<String, Object?> body, {
+  required Duration timeout,
+}) async {
+  final base = config.baseUrl;
+  final withThinking = !_thinkingUnsupported.contains(base);
+
+  Future<HttpClientResponse> send(bool disableThinking) async {
+    final request = await client.postUrl(config.chatUri);
+    config.headers.forEach(request.headers.set);
+    request.headers.contentType = ContentType(
+      'application',
+      'json',
+      charset: 'utf-8',
+    );
+    final payload = <String, Object?>{...body};
+    if (disableThinking) {
+      payload['thinking'] = <String, Object?>{'type': 'disabled'};
+    }
+    request.write(jsonEncode(payload));
+    return request.close().timeout(timeout);
+  }
+
+  final response = await send(withThinking);
+  if (!withThinking || response.statusCode != 400) return response;
+
+  // 先读掉错误体再重发，避免连接悬挂。
+  await response.transform(utf8.decoder).join();
+  _thinkingUnsupported.add(base);
+  final retry = await send(false);
+  if (retry.statusCode != 200) {
+    final text = await retry.transform(utf8.decoder).join();
+    throw CloudUnavailable(CloudAnswerer.httpError(retry.statusCode, text));
+  }
+  return retry;
+}
+
+/// 解析非流式响应体。
+CloudMessage _parseMessage(String body) {
+  Object? decoded;
+  try {
+    decoded = jsonDecode(body);
+  } on FormatException {
+    throw CloudUnavailable('云端返回的不是 JSON：${_short(body)}');
+  }
+  if (decoded is! Map) throw CloudUnavailable('云端响应格式不对：${_short(body)}');
+  final error = decoded['error'];
+  if (error is Map) {
+    throw CloudUnavailable('云端报错：${error['message'] ?? _short(body)}');
+  }
+  final choices = decoded['choices'];
+  if (choices is! List || choices.isEmpty) {
+    throw CloudUnavailable('云端响应里没有 choices');
+  }
+  final choice = choices.first;
+  final message = choice is Map ? choice['message'] : null;
+  return CloudMessage(
+    content: message is Map ? '${message['content'] ?? ''}' : '',
+    reasoning: message is Map ? '${message['reasoning_content'] ?? ''}' : '',
+    finishReason: choice is Map ? '${choice['finish_reason'] ?? ''}' : '',
+  );
+}
+
+String _short(String text) =>
+    text.length <= 200 ? text : '${text.substring(0, 200)}…';
+
+/// 空正文时给出能直接照做的原因（区分「预算被思考吃掉」和「模型就是没说话」）。
+String _explainEmpty(CloudMessage message, int budget) {
+  if (message.reasoning.isNotEmpty) {
+    final limit = budget > 0 ? '$budget tokens' : '输出预算';
+    final finish = message.finishReason.isEmpty
+        ? ''
+        : '，finish_reason=${message.finishReason}';
+    return '模型把$limit全用在思考上，没有输出正文$finish；'
+        '已自动加大输出预算仍未成功。请到「模型」里换一个非思考模型，或减少材料后重试';
+  }
+  final finish = message.finishReason.isEmpty
+      ? ''
+      : '（finish_reason=${message.finishReason}）';
+  return '云端返回了空内容$finish；请重试或换一个模型';
+}
+
 /// 云端流式问答（OpenAI `chat/completions`，`stream: true`）。
 class CloudAnswerer implements Answerer {
   CloudAnswerer(this.config);
@@ -76,7 +186,7 @@ class CloudAnswerer implements Answerer {
 
   @override
   Future<String> complete(String prompt) async =>
-      CloudCompleter(config).complete(prompt, maxTokens: 160);
+      CloudCompleter(config).complete(prompt, maxTokens: 400);
 
   @override
   Stream<String> streamAnswer({
@@ -103,29 +213,28 @@ class CloudAnswerer implements Answerer {
   Stream<String> _streamChat(String prompt) async* {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
-      final request = await client.postUrl(config.chatUri);
-      config.headers.forEach(request.headers.set);
-      request.headers.contentType = ContentType('application', 'json', charset: 'utf-8');
-      request.write(
-        jsonEncode(<String, Object>{
+      final response = await _postChat(
+        client,
+        config,
+        <String, Object?>{
           'model': config.model,
           'stream': true,
           'temperature': config.temperature,
           'messages': <Map<String, String>>[
             <String, String>{'role': 'user', 'content': prompt},
           ],
-        }),
-      );
-      final response = await request.close().timeout(
-        const Duration(minutes: 3),
+        },
+        timeout: const Duration(minutes: 3),
       );
       if (response.statusCode != 200) {
         final body = await response.transform(utf8.decoder).join();
-        throw CloudUnavailable(_httpError(response.statusCode, body));
+        throw CloudUnavailable(httpError(response.statusCode, body));
       }
       final lines = response
           .transform(utf8.decoder)
           .transform(const LineSplitter());
+      var yieldedText = false;
+      var sawReasoning = false;
       await for (final line in lines) {
         final text = line.trim();
         if (!text.startsWith('data:')) continue;
@@ -142,9 +251,19 @@ class CloudAnswerer implements Answerer {
         if (choices is! List || choices.isEmpty) continue;
         final delta = choices.first is Map ? (choices.first as Map)['delta'] : null;
         if (delta is Map) {
+          final reasoning = '${delta['reasoning_content'] ?? ''}';
+          if (reasoning.isNotEmpty) sawReasoning = true;
           final content = '${delta['content'] ?? ''}';
-          if (content.isNotEmpty) yield content;
+          if (content.isNotEmpty) {
+            yieldedText = true;
+            yield content;
+          }
         }
+      }
+      if (!yieldedText && sawReasoning) {
+        throw CloudUnavailable(
+          '模型只吐了思考过程、没有正文；已尝试关闭思考，仍失败请换一个非思考模型',
+        );
       }
     } on SocketException catch (error) {
       throw CloudUnavailable('连不上云端服务：${error.message}');
@@ -155,8 +274,11 @@ class CloudAnswerer implements Answerer {
     }
   }
 
+  static String httpError(int status, String body) =>
+      _httpError(status, body);
+
   static String _httpError(int status, String body) {
-    final short = body.length <= 200 ? body : '${body.substring(0, 200)}…';
+    final short = _short(body);
     if (status == 401 || status == 403) {
       return 'API Key 无效或没有权限（$status）：$short';
     }
@@ -254,11 +376,10 @@ class CloudSummarizer implements Summarizer {
   Future<String> _completeOnce(String prompt, {required bool jsonMode}) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
-      final request = await client.postUrl(config.chatUri);
-      config.headers.forEach(request.headers.set);
-      request.headers.contentType = ContentType('application', 'json', charset: 'utf-8');
-      request.write(
-        jsonEncode(<String, Object>{
+      final response = await _postChat(
+        client,
+        config,
+        <String, Object?>{
           'model': config.model,
           'stream': false,
           'temperature': config.temperature,
@@ -266,26 +387,16 @@ class CloudSummarizer implements Summarizer {
           'messages': <Map<String, String>>[
             <String, String>{'role': 'user', 'content': prompt},
           ],
-        }),
-      );
-      final response = await request.close().timeout(
-        const Duration(minutes: 3),
+        },
+        timeout: const Duration(minutes: 3),
       );
       final body = await response.transform(utf8.decoder).join();
       if (response.statusCode != 200) {
         throw CloudUnavailable(CloudAnswerer._httpError(response.statusCode, body));
       }
-      final decoded = jsonDecode(body);
-      final choices = decoded is Map ? decoded['choices'] : null;
-      if (choices is! List || choices.isEmpty) {
-        throw CloudUnavailable('云端响应里没有 choices');
-      }
-      final message = choices.first is Map
-          ? (choices.first as Map)['message']
-          : null;
-      final content = message is Map ? '${message['content'] ?? ''}' : '';
-      if (content.trim().isEmpty) throw CloudUnavailable('云端返回了空内容');
-      return content;
+      final message = _parseMessage(body);
+      if (message.isEmpty) throw CloudUnavailable(_explainEmpty(message, 0));
+      return message.content;
     } on SocketException catch (error) {
       throw CloudUnavailable('连不上云端服务：${error.message}');
     } finally {
@@ -294,9 +405,19 @@ class CloudSummarizer implements Summarizer {
   }
 }
 
-/// 通用的云端文本补全（蒸馏 skill 用）：一次请求、返回纯文本。
+/// 通用的云端文本补全（蒸馏 skill / 学习计划 / 分词导入用）：一次请求、返回纯文本。
 class CloudCompleter {
-  CloudCompleter(this.config, {this.temperature = 0.4, this.timeout = const Duration(minutes: 5)});
+  CloudCompleter(
+    this.config, {
+    this.temperature = 0.4,
+    this.timeout = const Duration(minutes: 5),
+  });
+
+  /// 非流式补全的默认输出预算。1500 对「7 天学习计划 JSON」都不够，更别说思考型模型。
+  static const int defaultMaxTokens = 4096;
+
+  /// 预算溢出的自动重发上限（预算 ×3 递增到这里）。
+  static const int maxBudget = 12288;
 
   final CloudConfig config;
   final double temperature;
@@ -319,21 +440,32 @@ class CloudCompleter {
     }
   }
 
-  Future<String> complete(String prompt, {int maxTokens = 1500}) =>
-      withAiRetry(() => _completeOnce(prompt, maxTokens));
+  Future<String> complete(String prompt, {int maxTokens = defaultMaxTokens}) =>
+      withAiRetry(() => _completeWithBudget(prompt, maxTokens));
 
-  Future<String> _completeOnce(String prompt, int maxTokens) async {
+  /// 正文为空且 `finish_reason=length`（思考把预算吃光）时，加大预算重发；
+  /// 三次仍空就抛一个说清原因的错误，而不是笼统的「云端返回了空内容」。
+  Future<String> _completeWithBudget(String prompt, int maxTokens) async {
+    var budget = maxTokens;
+    var message = const CloudMessage(content: '');
+    for (var attempt = 0; attempt < 3; attempt++) {
+      message = await _completeOnce(prompt, budget);
+      if (!message.isEmpty) return message.content;
+      if (!message.truncated) break;
+      final next = budget * 3 > maxBudget ? maxBudget : budget * 3;
+      if (next <= budget) break;
+      budget = next;
+    }
+    throw CloudUnavailable(_explainEmpty(message, budget));
+  }
+
+  Future<CloudMessage> _completeOnce(String prompt, int maxTokens) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
-      final request = await client.postUrl(config.chatUri);
-      config.headers.forEach(request.headers.set);
-      request.headers.contentType = ContentType(
-        'application',
-        'json',
-        charset: 'utf-8',
-      );
-      request.write(
-        jsonEncode(<String, Object>{
+      final response = await _postChat(
+        client,
+        config,
+        <String, Object?>{
           'model': config.model,
           'stream': false,
           'temperature': temperature,
@@ -341,24 +473,14 @@ class CloudCompleter {
           'messages': <Map<String, String>>[
             <String, String>{'role': 'user', 'content': prompt},
           ],
-        }),
+        },
+        timeout: timeout,
       );
-      final response = await request.close().timeout(timeout);
       final body = await response.transform(utf8.decoder).join();
       if (response.statusCode != 200) {
         throw CloudUnavailable(CloudAnswerer._httpError(response.statusCode, body));
       }
-      final decoded = jsonDecode(body);
-      final choices = decoded is Map ? decoded['choices'] : null;
-      if (choices is! List || choices.isEmpty) {
-        throw CloudUnavailable('云端响应里没有 choices');
-      }
-      final message = choices.first is Map
-          ? (choices.first as Map)['message']
-          : null;
-      final content = message is Map ? '${message['content'] ?? ''}' : '';
-      if (content.trim().isEmpty) throw CloudUnavailable('云端返回了空内容');
-      return content;
+      return _parseMessage(body);
     } on SocketException catch (error) {
       throw CloudUnavailable('连不上云端服务：${error.message}');
     } finally {
