@@ -58,6 +58,7 @@ apps/client_flutter/
                               输入等高频 notify 不重建整树；纯值 notifier，持久化在 AppState
       app_scope.dart          InheritedNotifier，页面经 AppScope.of(context) 取 AppState
     features/                 页面（只通过仓储/服务触达数据）
+      assistant/              Agent 助手右抽屉：store(多会话)/drawer(单对话流)/cards(工具卡片)
       home_page.dart          双栏：月历+列表 / 编辑区；导航 4 常用 +「更多」菜单；快捷键
       entry_editor_page.dart  标题/正文/工具栏/附件条/标签/预览
       child_note_page.dart    附加 md 笔记的应用内编辑（v2.8）
@@ -75,6 +76,7 @@ apps/client_flutter/
       markdown_extras.dart    数学公式（flutter_math_fork）、Mermaid 源码卡片、表情替换
       month_calendar.dart / emoji_picker.dart / symbol_palette.dart / widgets.dart
     rag/                      AI 子系统（独立于日记数据层，见 §6）
+      agent_loop.dart         受限 ReAct 工具循环（MCP agent_ask 与应用内助手共用）
   tool/                       CLI：rag_search / rag_daily / rag_report / rag_soul / mcp_server
   test/                       单测 + 真实 SQLite 集成测试（v2.8.2：297 passed）
 ```
