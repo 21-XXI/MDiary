@@ -16,6 +16,7 @@ class RagSettings {
     this.cloudApiKeyCipher = '',
     this.skillEnabled = false,
     this.skillLocalEnabled = false,
+    this.attachmentMaxMb = 500,
   });
 
   static const String defaultAskModel = 'qwen3:8b';
@@ -55,6 +56,9 @@ class RagSettings {
   /// 允许用本地模型蒸馏（质量较低；全本地用户解锁 skill/记忆人设链）。
   final bool skillLocalEnabled;
 
+  /// 单附件上限（MB），可配置；大文件分块流式入库。
+  final int attachmentMaxMb;
+
   bool get hasCloudKey => cloudApiKeyCipher.isNotEmpty;
 
   RagSettings copyWith({
@@ -68,6 +72,7 @@ class RagSettings {
     String? cloudApiKeyCipher,
     bool? skillEnabled,
     bool? skillLocalEnabled,
+    int? attachmentMaxMb,
   }) => RagSettings(
     askModel: askModel ?? this.askModel,
     generateModel: generateModel ?? this.generateModel,
@@ -79,6 +84,7 @@ class RagSettings {
     cloudApiKeyCipher: cloudApiKeyCipher ?? this.cloudApiKeyCipher,
     skillEnabled: skillEnabled ?? this.skillEnabled,
     skillLocalEnabled: skillLocalEnabled ?? this.skillLocalEnabled,
+    attachmentMaxMb: attachmentMaxMb ?? this.attachmentMaxMb,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -92,6 +98,7 @@ class RagSettings {
     'cloud_api_key': cloudApiKeyCipher,
     'skill_enabled': skillEnabled,
     'skill_local_enabled': skillLocalEnabled,
+    'attachment_max_mb': attachmentMaxMb,
   };
 
   factory RagSettings.fromJson(Map<String, Object?> json) => RagSettings(
@@ -107,6 +114,9 @@ class RagSettings {
         : '',
     skillEnabled: json['skill_enabled'] == true,
     skillLocalEnabled: json['skill_local_enabled'] == true,
+    attachmentMaxMb: json['attachment_max_mb'] is int
+        ? (json['attachment_max_mb']! as int).clamp(1, 2048)
+        : 500,
   );
 
   static String _string(Object? value, String fallback) {

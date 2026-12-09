@@ -47,7 +47,7 @@ class DiarySegmenter {
   DiarySegmenter({
     required this.complete,
     this.maxFiles = 200,
-    this.maxChars = 60000,
+    this.maxChars = 200000,
   });
 
   final Future<String> Function(String prompt) complete;

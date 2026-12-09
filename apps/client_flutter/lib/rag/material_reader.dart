@@ -41,7 +41,7 @@ class MaterialReadResult {
 Future<MaterialReadResult> readMaterials(
   String directory, {
   int maxFiles = 200,
-  int maxChars = 60000,
+  int maxChars = 200000,
 }) async {
   final root = Directory(directory);
   if (!await root.exists()) {

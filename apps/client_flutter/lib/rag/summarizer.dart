@@ -88,7 +88,7 @@ class OllamaSummarizer implements Summarizer {
     this.baseUrl = 'http://127.0.0.1:11434',
     this.model = 'qwen3:8b',
     this.timeout = const Duration(minutes: 3),
-    this.maxBodyChars = 6000,
+    this.maxBodyChars = 20000,
     this.numCtx = 0,
     this.fallbackModel,
   });
@@ -305,7 +305,7 @@ class OllamaSummarizer implements Summarizer {
     required DateTime date,
     required String body,
     required List<String> tags,
-    int maxBodyChars = 6000,
+    int maxBodyChars = 20000,
   }) {
     final truncated = body.length <= maxBodyChars
         ? body

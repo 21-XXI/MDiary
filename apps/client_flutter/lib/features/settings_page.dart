@@ -218,6 +218,16 @@ class SettingsPage extends StatelessWidget {
                 ),
                 const Divider(height: 1),
                 ListTile(
+                  leading: const Icon(Icons.sd_storage_outlined),
+                  title: const Text('单附件上限（MB）'),
+                  subtitle: Text(
+                    '当前 ${state.ragSettings.attachmentMaxMb} MB；'
+                    '大文件分块流式入库，改后立即生效',
+                  ),
+                  onTap: () => _editAttachmentLimit(context, state),
+                ),
+                const Divider(height: 1),
+                ListTile(
                   leading: const Icon(Icons.backup_outlined),
                   title: const Text('备份数据库'),
                   subtitle: Text(_lastBackupLabel(state)),
@@ -753,6 +763,50 @@ class SettingsPage extends StatelessWidget {
     final last = backups.first;
     return '最近备份：${formatDateTime(last.lastModifiedSync())}'
         '（${formatBytes(last.lengthSync())}）';
+  }
+
+  static Future<void> _editAttachmentLimit(
+    BuildContext context,
+    AppState state,
+  ) async {
+    final controller = TextEditingController(
+      text: '${state.ragSettings.attachmentMaxMb}',
+    );
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('单附件上限（MB）'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'MB（1–2048）',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final value = int.tryParse(controller.text.trim());
+    controller.dispose();
+    if (saved != true || value == null) return;
+    final clamped = value.clamp(1, 2048);
+    state.updateRagSettings(
+      state.ragSettings.copyWith(attachmentMaxMb: clamped),
+    );
+    state.applyAttachmentLimit();
+    if (context.mounted) {
+      _snack(context, '单附件上限已设为 $clamped MB');
+    }
   }
 
   static Future<void> _backupDatabase(

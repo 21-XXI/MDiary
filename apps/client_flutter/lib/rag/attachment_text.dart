@@ -56,7 +56,7 @@ const Set<String> textLikeExtensions = <String>{
 /// [maxBytes] 限制读入量，避免一个超大日志把内存吃满。
 Future<String?> extractAttachmentText(
   String path, {
-  int maxBytes = 200 * 1024,
+  int maxBytes = 1024 * 1024,
 }) async {
   if (path.isEmpty) return null;
   final extension = p.extension(path).replaceFirst('.', '').toLowerCase();

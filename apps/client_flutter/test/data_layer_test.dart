@@ -47,11 +47,11 @@ void main() {
   });
 
   group('数据库与迁移', () {
-    test('初始化后 user_version = 2 且表齐全', () {
+    test('初始化后 user_version = 3 且表齐全', () {
       final version = db.raw
           .select('PRAGMA user_version')
           .first['user_version'];
-      expect(version, 2);
+      expect(version, 3);
       final tables = db.raw
           .select("SELECT name FROM sqlite_master WHERE type = 'table'")
           .map((row) => row['name'])
@@ -64,6 +64,8 @@ void main() {
           'tags',
           'entry_tags',
           'app_meta',
+          'attachment_blobs',
+          'attachment_blob_chunks',
         ]),
       );
     });

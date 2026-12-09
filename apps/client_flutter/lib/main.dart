@@ -15,6 +15,7 @@ import 'data/markdown_io.dart';
 import 'data/meta_repository.dart';
 import 'data/tag_repository.dart';
 import 'rag/daily_job.dart';
+import 'rag/rag_settings.dart';
 import 'state/app_state.dart';
 
 Future<void> main() async {
@@ -44,6 +45,8 @@ Future<void> main() async {
     final store = AttachmentStore(
       AppPaths.attachmentsDir,
       blobs: attachmentRepo,
+      maxFileBytes:
+          RagSettingsStore().load().attachmentMaxMb * 1024 * 1024,
     );
     await store.directory.create(recursive: true);
     // 老版本把附件放在磁盘上：第一次用 v2 打开时搬进数据库（幂等）。

@@ -53,10 +53,13 @@ class AttachmentStore {
   /// 数据库里的附件字节；null 表示纯文件模式（测试 / 老数据）。
   final AttachmentRepository? blobs;
 
-  /// 单文件上限。v2 起提高到 100 MB（字节在库里，不再受文件系统零散大文件困扰）。
+  /// 单文件上限。2.9.0 起默认 500 MB（可配置）；大文件分块流式入库，内存恒定。
   final int maxFileBytes;
 
-  static const int defaultMaxBytes = 100 * 1024 * 1024;
+  static const int defaultMaxBytes = 500 * 1024 * 1024;
+
+  /// 超过该阈值走分块流式入库（避免大字节数组进内存）。
+  static const int streamThreshold = 8 * 1024 * 1024;
 
   /// 兼容旧代码的常量名。
   static const int maxFileBytesLegacy = defaultMaxBytes;
@@ -68,7 +71,16 @@ class AttachmentStore {
     final digest = sha256.convert(bytes).toString();
     final ext = normalizeExtension(filename);
     // 数据库是源：先写库，再落一份缓存给预览/打开用。
-    blobs?.putBlob(digest, bytes);
+    final repository = blobs;
+    if (repository != null && bytes.length > streamThreshold) {
+      await repository.putBlobStream(
+        digest,
+        Stream<List<int>>.value(bytes),
+        bytes.length,
+      );
+    } else {
+      repository?.putBlob(digest, bytes);
+    }
     final file = File(p.join(directory.path, digest.substring(0, 2), '$digest$ext'));
     await file.parent.create(recursive: true);
     if (!await file.exists()) {
@@ -111,6 +123,20 @@ class AttachmentStore {
       );
     }
 
+    final repository = blobs;
+    if (repository != null) {
+      // 流式入库：分块哈希已算过，这里只把字节流进分块行，内存恒定。
+      await repository.putBlobStream(digest, file.openRead(), length);
+      await cache.parent.create(recursive: true);
+      if (!await cache.exists()) await file.copy(cache.path);
+      return StoredBlob(
+        sha256: digest,
+        ext: ext,
+        sizeBytes: length,
+        path: cache.path,
+        filename: p.basename(file.path),
+      );
+    }
     final bytes = await file.readAsBytes();
     return storeBytes(bytes, p.basename(file.path));
   }
@@ -163,11 +189,28 @@ class AttachmentStore {
       p.join(directory.path, sha256.substring(0, 2), '$sha256$ext'),
     );
     if (file.existsSync()) return file.path;
-    final bytes = blobs?.readBlob(sha256);
-    if (bytes == null) return null;
+    final repository = blobs;
+    if (repository == null) return null;
     try {
       file.parent.createSync(recursive: true);
-      file.writeAsBytesSync(bytes, flush: true);
+      final count = repository.chunkCount(sha256);
+      if (count > 0) {
+        // 分块大附件：逐块同步写缓存，内存恒定 1MB。
+        final handle = file.openSync(mode: FileMode.write);
+        try {
+          for (var i = 0; i < count; i++) {
+            final chunk = repository.chunkAt(sha256, i);
+            if (chunk == null) return null;
+            handle.writeFromSync(chunk);
+          }
+        } finally {
+          handle.closeSync();
+        }
+      } else {
+        final bytes = repository.readBlob(sha256);
+        if (bytes == null) return null;
+        file.writeAsBytesSync(bytes, flush: true);
+      }
     } on Object {
       return null;
     }
@@ -186,9 +229,9 @@ class AttachmentStore {
         p.join(directory.path, sha256.substring(0, 2), '$sha256$ext'),
       );
       if (!file.existsSync()) continue;
-      final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) continue;
-      repository.putBlob(sha256, bytes);
+      final length = await file.length();
+      if (length == 0) continue;
+      await repository.putBlobStream(sha256, file.openRead(), length);
       imported++;
     }
     return imported;

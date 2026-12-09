@@ -324,6 +324,29 @@ class AppState extends ChangeNotifier implements LibraryHost {
   @override
   void closeRag() => ragController.invalidate();
 
+  /// 附件上限配置变更后重建附件库/导入管线/索引引用（立即生效，不用重启）。
+  void applyAttachmentLimit() {
+    store = AttachmentStore(
+      Directory(p.join(dataRootPath, 'attachments')),
+      blobs: attachmentRepo,
+      maxFileBytes: models.ragSettings.attachmentMaxMb * 1024 * 1024,
+    );
+    markdownIo = MarkdownIo(
+      entries: entryRepo,
+      attachments: attachmentRepo,
+      store: store,
+    );
+    ragController.rebind(
+      libraryRoot: libraryPath,
+      entries: entryRepo,
+      attachments: attachmentRepo,
+      tags: tagRepo,
+      store: store,
+      metaRepo: metaRepo,
+    );
+    notifyListeners();
+  }
+
   /// 换一套连接/仓库/附件库，并把界面状态复位到「刚打开新库」。
   @override
   void rebind(String rootPath, AppDatabase database) {
@@ -335,6 +358,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
     store = AttachmentStore(
       Directory(p.join(rootPath, 'attachments')),
       blobs: attachmentRepo,
+      maxFileBytes: models.ragSettings.attachmentMaxMb * 1024 * 1024,
     );
     markdownIo = MarkdownIo(
       entries: entryRepo,

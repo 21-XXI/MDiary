@@ -10,7 +10,7 @@ class AppDatabase {
   AppDatabase(this.raw);
   final Database raw;
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   factory AppDatabase.open(String path) {
     final db = AppDatabase(sqlite3.open(path));
@@ -86,6 +86,7 @@ class AppDatabase {
     try {
       if (current < 1) _createV1();
       if (current < 2) _createV2();
+      if (current < 3) _createV3();
       raw.execute('PRAGMA user_version = $schemaVersion');
       raw.execute('COMMIT');
     } catch (error) {
@@ -186,6 +187,19 @@ class AppDatabase {
         sha256 TEXT PRIMARY KEY,
         size   INTEGER NOT NULL,
         bytes  BLOB NOT NULL
+      )
+    ''');
+  }
+
+  /// v3：大附件分块字节（1MB/行），流式入库/重建缓存时内存恒定；
+  /// 小附件仍走 v2 的 `attachment_blobs.bytes` 单行。
+  void _createV3() {
+    raw.execute('''
+      CREATE TABLE IF NOT EXISTS attachment_blob_chunks (
+        sha256 TEXT NOT NULL,
+        idx    INTEGER NOT NULL,
+        bytes  BLOB NOT NULL,
+        PRIMARY KEY (sha256, idx)
       )
     ''');
   }

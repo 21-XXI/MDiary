@@ -109,6 +109,9 @@ class AttachmentRepository {
 
   // ───────────────────── 附件字节（v2：存进数据库） ─────────────────────
 
+  /// 分块大小：1MB/行（流式入库内存恒定）。
+  static const int chunkSize = 1024 * 1024;
+
   /// 写入/覆盖一份附件字节（同 sha 只存一份）。
   void putBlob(String sha256, Uint8List bytes) {
     _raw.execute(
@@ -116,6 +119,86 @@ class AttachmentRepository {
       'ON CONFLICT(sha256) DO UPDATE SET size = excluded.size, bytes = excluded.bytes',
       <Object?>[sha256, bytes.length, bytes],
     );
+    _raw.execute(
+      'DELETE FROM attachment_blob_chunks WHERE sha256 = ?',
+      <Object?>[sha256],
+    );
+  }
+
+  /// 流式写入大附件：1MB/行入 `attachment_blob_chunks`，全程内存恒定。
+  /// `attachment_blobs` 留一行空字节作存在标记（size 记录总长）。
+  Future<void> putBlobStream(
+    String sha256,
+    Stream<List<int>> input,
+    int size,
+  ) async {
+    _raw.execute('BEGIN');
+    try {
+      _raw.execute(
+        'DELETE FROM attachment_blob_chunks WHERE sha256 = ?',
+        <Object?>[sha256],
+      );
+      _raw.execute(
+        'INSERT INTO attachment_blobs (sha256, size, bytes) VALUES (?, ?, ?) '
+        'ON CONFLICT(sha256) DO UPDATE SET size = excluded.size, bytes = excluded.bytes',
+        <Object?>[sha256, size, Uint8List(0)],
+      );
+      var idx = 0;
+      // 攒满 1MB 再落行：openRead 给 64KB 小块，避免行数爆炸。
+      final pending = BytesBuilder(copy: false);
+      await for (final chunk in input) {
+        pending.add(chunk);
+        while (pending.length >= chunkSize) {
+          final full = pending.takeBytes();
+          var offset = 0;
+          while (offset < full.length) {
+            final end = offset + chunkSize < full.length
+                ? offset + chunkSize
+                : full.length;
+            _raw.execute(
+              'INSERT INTO attachment_blob_chunks (sha256, idx, bytes) VALUES (?, ?, ?)',
+              <Object?>[
+                sha256,
+                idx++,
+                Uint8List.sublistView(full, offset, end),
+              ],
+            );
+            offset = end;
+          }
+        }
+      }
+      final tail = pending.takeBytes();
+      if (tail.isNotEmpty) {
+        _raw.execute(
+          'INSERT INTO attachment_blob_chunks (sha256, idx, bytes) VALUES (?, ?, ?)',
+          <Object?>[sha256, idx, tail],
+        );
+      }
+      _raw.execute('COMMIT');
+    } on Object {
+      _raw.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  int chunkCount(String sha256) {
+    final rows = _raw.select(
+      'SELECT COUNT(*) AS c FROM attachment_blob_chunks WHERE sha256 = ?',
+      <Object?>[sha256],
+    );
+    return (rows.first['c'] as int?) ?? 0;
+  }
+
+  Uint8List? chunkAt(String sha256, int idx) {
+    final rows = _raw.select(
+      'SELECT bytes FROM attachment_blob_chunks WHERE sha256 = ? AND idx = ?',
+      <Object?>[sha256, idx],
+    );
+    if (rows.isEmpty) return null;
+    final value = rows.first['bytes'];
+    if (value is Uint8List) return value;
+    if (value is List<int>) return Uint8List.fromList(value);
+    return null;
   }
 
   /// 读回附件字节；库里没有返回 null。
@@ -133,6 +216,8 @@ class AttachmentRepository {
     );
   }
 
+  /// 读回附件字节；库里没有返回 null。
+  /// 分块存储的大附件按需重组（上限 32MB，更大请走 [chunkAt] 流式重建缓存）。
   Uint8List? readBlob(String sha256) {
     final rows = _raw.select(
       'SELECT bytes FROM attachment_blobs WHERE sha256 = ?',
@@ -140,9 +225,20 @@ class AttachmentRepository {
     );
     if (rows.isEmpty) return null;
     final value = rows.first['bytes'];
-    if (value is Uint8List) return value;
-    if (value is List<int>) return Uint8List.fromList(value);
-    return null;
+    if (value is Uint8List && value.isNotEmpty) return value;
+    if (value is List<int> && value.isNotEmpty) {
+      return Uint8List.fromList(value);
+    }
+    final count = chunkCount(sha256);
+    if (count == 0) return null;
+    if (count * chunkSize > 32 * 1024 * 1024) return null;
+    final builder = BytesBuilder(copy: false);
+    for (var i = 0; i < count; i++) {
+      final chunk = chunkAt(sha256, i);
+      if (chunk == null) return null;
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   bool hasBlob(String sha256) {
@@ -178,6 +274,10 @@ class AttachmentRepository {
     final before = blobCount();
     _raw.execute(
       'DELETE FROM attachment_blobs '
+      'WHERE sha256 NOT IN (SELECT sha256 FROM attachments)',
+    );
+    _raw.execute(
+      'DELETE FROM attachment_blob_chunks '
       'WHERE sha256 NOT IN (SELECT sha256 FROM attachments)',
     );
     return before - blobCount();
