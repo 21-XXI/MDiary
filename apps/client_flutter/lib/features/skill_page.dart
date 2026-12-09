@@ -52,13 +52,11 @@ class _SkillPageState extends State<SkillPage> {
           content: SizedBox(
             width: 760,
             height: 520,
-            child: SingleChildScrollView(
-              child: MarkdownView(
-                data: markdown,
-                resolveLocalPath: (_) => null,
-                emoji: state.emojiMap,
-                padding: EdgeInsets.zero,
-              ),
+            child: MarkdownView(
+              data: markdown,
+              resolveLocalPath: (_) => null,
+              emoji: state.emojiMap,
+              padding: EdgeInsets.zero,
             ),
           ),
           actions: <Widget>[
@@ -255,13 +253,11 @@ class _SkillPageState extends State<SkillPage> {
               ),
               const SizedBox(height: 8),
               Expanded(
-                child: SingleChildScrollView(
-                  child: MarkdownView(
-                    data: skill.markdown,
-                    emoji: AppScope.of(context).emojiMap,
-                    resolveLocalPath: (_) => null,
-                    padding: EdgeInsets.zero,
-                  ),
+                child: MarkdownView(
+                  data: skill.markdown,
+                  emoji: AppScope.of(context).emojiMap,
+                  resolveLocalPath: (_) => null,
+                  padding: EdgeInsets.zero,
                 ),
               ),
             ],

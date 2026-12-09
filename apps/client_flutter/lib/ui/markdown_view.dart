@@ -5,6 +5,7 @@ import 'package:markdown/markdown.dart' as md;
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../core/emoji.dart';
+import '../modules/module_spec.dart';
 import 'markdown_extras.dart';
 
 /// Markdown 预览。附件图片走本地内容寻址库；找不到时给出可见的占位提示，
@@ -25,6 +26,7 @@ class MarkdownView extends StatelessWidget {
     this.onOpenLink,
     this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 64),
     this.emoji = const <String, String>{},
+    this.onModuleChanged,
   });
 
   final String data;
@@ -39,6 +41,10 @@ class MarkdownView extends StatelessWidget {
 
   /// 短代码 → 表情；为空时不做替换。
   final Map<String, String> emoji;
+
+  /// 交互模块编辑回写：(lang, moduleIndex, newJson)；null 时模块只读。
+  /// 调用方负责把新 JSON 写回正文对应代码块并落库。
+  final void Function(String lang, int index, String newJson)? onModuleChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -55,27 +61,61 @@ class MarkdownView extends StatelessWidget {
       );
     }
     final segments = splitMarkdownSegments(source);
-    if (segments.length == 1 && segments.first.text != null) {
-      return Padding(
-        padding: padding,
-        child: _markdownBody(context, segments.first.text!),
+    Widget segmentWidget(BuildContext context, int index) {
+      final segment = segments[index];
+      if (segment.text != null) {
+        return _markdownBody(context, segment.text!);
+      }
+      if (segment.math != null) return MathBlockView(tex: segment.math!);
+      if (segment.mermaid != null) {
+        return MermaidCard(source: segment.mermaid!);
+      }
+      return _moduleBlock(context, segment);
+    }
+
+    // 有界高度才懒渲染（长文只构建可见片段）；无界调用方回退 Column 全建。
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedHeight) {
+          return Padding(
+            padding: padding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (var i = 0; i < segments.length; i++)
+                  segmentWidget(context, i),
+              ],
+            ),
+          );
+        }
+        return ListView.builder(
+          padding: padding,
+          itemCount: segments.length,
+          itemBuilder: segmentWidget,
+        );
+      },
+    );
+  }
+
+  Widget _moduleBlock(BuildContext context, MarkdownSegment segment) {
+    final spec = ModuleRegistry.specFor(segment.moduleLang!);
+    if (spec == null) {
+      return _ModuleErrorCard(
+        title: '未知模块：${segment.moduleLang}',
+        raw: segment.moduleContent ?? '',
       );
     }
-    return Padding(
-      padding: padding,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          for (final segment in segments)
-            if (segment.text != null)
-              _markdownBody(context, segment.text!)
-            else if (segment.math != null)
-              MathBlockView(tex: segment.math!)
-            else if (segment.mermaid != null)
-              MermaidCard(source: segment.mermaid!),
-        ],
-      ),
-    );
+    try {
+      final state = spec.parse(segment.moduleContent ?? '');
+      return spec.build(context, state, (newJson) {
+        onModuleChanged?.call(spec.lang, segment.moduleIndex, newJson);
+      });
+    } on Object catch (error) {
+      return _ModuleErrorCard(
+        title: '${spec.title} 数据损坏：$error',
+        raw: segment.moduleContent ?? '',
+      );
+    }
   }
 
   Widget _markdownBody(BuildContext context, String markdown) {
@@ -111,6 +151,7 @@ class MarkdownView extends StatelessWidget {
                   child: Image.file(
                     File(path),
                     fit: BoxFit.contain,
+                    cacheWidth: 1600,
                     errorBuilder: (context, error, stack) => _AttachmentChip(
                       label: '附件缺失：$name',
                       missing: true,
@@ -197,6 +238,55 @@ class MarkdownView extends StatelessWidget {
         fontWeight: FontWeight.w600,
         decoration: TextDecoration.underline,
         decorationColor: scheme.tertiary,
+      ),
+    );
+  }
+}
+
+/// 模块块 JSON 损坏/未知语言：保留原文可见，不吞内容。
+class _ModuleErrorCard extends StatelessWidget {
+  const _ModuleErrorCard({required this.title, required this.raw});
+
+  final String title;
+  final String raw;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer.withValues(alpha: 0.4),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.error.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.error_outline, size: 16, color: scheme.error),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.error,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            raw,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontFamily: 'Cascadia Mono',
+            ),
+          ),
+        ],
       ),
     );
   }

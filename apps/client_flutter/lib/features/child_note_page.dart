@@ -90,12 +90,10 @@ class _ChildNotePageState extends State<ChildNotePage> {
             ),
           Expanded(
             child: _preview
-                ? SingleChildScrollView(
-                    child: MarkdownView(
-                      data: _body.text,
-                      resolveLocalPath: (_) => null,
-                      emoji: state.emojiMap,
-                    ),
+                ? MarkdownView(
+                    data: _body.text,
+                    resolveLocalPath: (_) => null,
+                    emoji: state.emojiMap,
                   )
                 : Padding(
                     padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),

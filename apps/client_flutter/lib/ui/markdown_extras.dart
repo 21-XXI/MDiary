@@ -5,15 +5,42 @@ import 'package:markdown/markdown.dart' as md;
 
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
-/// 预览里的一个片段：普通 Markdown、块级公式或 Mermaid 图。
+import '../modules/module_spec.dart';
+
+/// 预览里的一个片段：普通 Markdown、块级公式、Mermaid 图或交互模块块。
 class MarkdownSegment {
-  const MarkdownSegment.text(this.text) : math = null, mermaid = null;
-  const MarkdownSegment.math(this.math) : text = null, mermaid = null;
-  const MarkdownSegment.mermaid(this.mermaid) : text = null, math = null;
+  const MarkdownSegment.text(this.text)
+    : math = null,
+      mermaid = null,
+      moduleLang = null,
+      moduleContent = null,
+      moduleIndex = -1;
+  const MarkdownSegment.math(this.math)
+    : text = null,
+      mermaid = null,
+      moduleLang = null,
+      moduleContent = null,
+      moduleIndex = -1;
+  const MarkdownSegment.mermaid(this.mermaid)
+    : text = null,
+      math = null,
+      moduleLang = null,
+      moduleContent = null,
+      moduleIndex = -1;
+  const MarkdownSegment.module(
+    this.moduleLang,
+    this.moduleContent,
+    this.moduleIndex,
+  ) : text = null,
+      math = null,
+      mermaid = null;
 
   final String? text;
   final String? math;
   final String? mermaid;
+  final String? moduleLang;
+  final String? moduleContent;
+  final int moduleIndex;
 }
 
 /// 把正文切成普通 Markdown / `$$...$$` / ```mermaid 三类片段。
@@ -30,9 +57,26 @@ List<MarkdownSegment> splitMarkdownSegments(String data) {
     buffer.clear();
   }
 
+  var moduleIndex = 0;
   for (var i = 0; i < lines.length; i++) {
     final line = lines[i];
     final trimmed = line.trim();
+
+    if (trimmed.startsWith('```') &&
+        ModuleRegistry.isModuleLang(trimmed.substring(3).trim())) {
+      flushText();
+      final lang = trimmed.substring(3).trim();
+      final code = <String>[];
+      i++;
+      while (i < lines.length && !lines[i].trimLeft().startsWith('```')) {
+        code.add(lines[i]);
+        i++;
+      }
+      segments.add(
+        MarkdownSegment.module(lang, code.join('\n'), moduleIndex++),
+      );
+      continue;
+    }
 
     if (trimmed == '```mermaid') {
       flushText();

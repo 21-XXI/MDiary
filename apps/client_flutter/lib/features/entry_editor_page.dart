@@ -7,6 +7,7 @@ import '../core/formatters.dart';
 import '../core/theme.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
+import '../modules/block_edit.dart';
 import '../ui/markdown_view.dart';
 import 'child_note_page.dart';
 import '../ui/emoji_picker.dart';
@@ -472,14 +473,13 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       case EditorMode.edit:
         return _buildEditor(context);
       case EditorMode.preview:
-        return SingleChildScrollView(
-          child: MarkdownView(
-            data: _bodyController.text,
-            resolveLocalPath: _resolveReference,
-            emoji: _state.emojiMap,
-            resolveName: _nameOfReference,
-            onOpenLink: _onOpenReference,
-          ),
+        return MarkdownView(
+          data: _bodyController.text,
+          resolveLocalPath: _resolveReference,
+          emoji: _state.emojiMap,
+          resolveName: _nameOfReference,
+          onOpenLink: _onOpenReference,
+          onModuleChanged: _onModuleChanged,
         );
       case EditorMode.split:
         return Row(
@@ -487,20 +487,27 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
             Expanded(child: _buildEditor(context)),
             const VerticalDivider(width: 1),
             Expanded(
-              child: SingleChildScrollView(
-                child: MarkdownView(
-                  data: _bodyController.text,
-                  resolveLocalPath: _resolveReference,
-                  emoji: _state.emojiMap,
-                  resolveName: _nameOfReference,
-                  onOpenLink: _onOpenReference,
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 48),
-                ),
+              child: MarkdownView(
+                data: _bodyController.text,
+                resolveLocalPath: _resolveReference,
+                emoji: _state.emojiMap,
+                resolveName: _nameOfReference,
+                onOpenLink: _onOpenReference,
+                onModuleChanged: _onModuleChanged,
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 48),
               ),
             ),
           ],
         );
     }
+  }
+
+  /// 交互模块编辑：把新 JSON 写回正文对应代码块并立即落库。
+  void _onModuleChanged(String lang, int index, String newJson) {
+    final body = replaceBlock(_bodyController.text, index, newJson);
+    if (body == _bodyController.text) return;
+    _bodyController.text = body;
+    _state.draftChanged(body: body, immediate: true);
   }
 
   Widget _buildEditor(BuildContext context) {

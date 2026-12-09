@@ -555,16 +555,14 @@ class _RagPageState extends State<RagPage>
                               title: '选一篇日报',
                               description: '左边选日期，右边看内容',
                             )
-                          : SingleChildScrollView(
-                              child: MarkdownView(
-                                data: _reportMarkdown!,
-                                resolveLocalPath: (_) => null,
-                                padding: const EdgeInsets.fromLTRB(
-                                  24,
-                                  16,
-                                  24,
-                                  48,
-                                ),
+                          : MarkdownView(
+                              data: _reportMarkdown!,
+                              resolveLocalPath: (_) => null,
+                              padding: const EdgeInsets.fromLTRB(
+                                24,
+                                16,
+                                24,
+                                48,
                               ),
                             ),
                     ),
@@ -682,12 +680,10 @@ class _RagPageState extends State<RagPage>
         ),
         const Divider(height: 1),
         Expanded(
-          child: SingleChildScrollView(
-            child: MarkdownView(
-              data: _soul!,
-              resolveLocalPath: (_) => null,
-              padding: const EdgeInsets.fromLTRB(24, 16, 24, 48),
-            ),
+          child: MarkdownView(
+            data: _soul!,
+            resolveLocalPath: (_) => null,
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 48),
           ),
         ),
       ],
