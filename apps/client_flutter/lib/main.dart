@@ -14,12 +14,14 @@ import 'data/entry_repository.dart';
 import 'data/markdown_io.dart';
 import 'data/meta_repository.dart';
 import 'data/tag_repository.dart';
+import 'modules/builtin.dart';
 import 'rag/daily_job.dart';
 import 'rag/rag_settings.dart';
 import 'state/app_state.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerBuiltinModules();
   AppLogger? logger;
   try {
     await AppPaths.init();

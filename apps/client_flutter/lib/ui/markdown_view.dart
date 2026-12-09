@@ -27,6 +27,7 @@ class MarkdownView extends StatelessWidget {
     this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 64),
     this.emoji = const <String, String>{},
     this.onModuleChanged,
+    this.onTaskToggle,
   });
 
   final String data;
@@ -46,6 +47,9 @@ class MarkdownView extends StatelessWidget {
   /// 调用方负责把新 JSON 写回正文对应代码块并落库。
   final void Function(String lang, int index, String newJson)? onModuleChanged;
 
+  /// 普通任务列表 `- [ ]` 预览勾选回写：(全局序号, 新勾选态)；null 时静态。
+  final void Function(int index, bool checked)? onTaskToggle;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -61,10 +65,11 @@ class MarkdownView extends StatelessWidget {
       );
     }
     final segments = splitMarkdownSegments(source);
+    var taskIndex = 0;
     Widget segmentWidget(BuildContext context, int index) {
       final segment = segments[index];
       if (segment.text != null) {
-        return _markdownBody(context, segment.text!);
+        return _markdownBody(context, segment.text!, () => taskIndex++);
       }
       if (segment.math != null) return MathBlockView(tex: segment.math!);
       if (segment.mermaid != null) {
@@ -118,7 +123,12 @@ class MarkdownView extends StatelessWidget {
     }
   }
 
-  Widget _markdownBody(BuildContext context, String markdown) {
+  Widget _markdownBody(
+    BuildContext context,
+    String markdown,
+    int Function() nextTaskIndex,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
     return MarkdownBody(
       data: markdown,
       selectable: true,
@@ -126,6 +136,19 @@ class MarkdownView extends StatelessWidget {
       inlineSyntaxes: <md.InlineSyntax>[MathInlineSyntax()],
       builders: <String, MarkdownElementBuilder>{
         'mathinline': MathInlineBuilder(),
+      },
+      checkboxBuilder: (checked) {
+        final index = nextTaskIndex();
+        final icon = Icon(
+          checked ? Icons.check_box : Icons.check_box_outline_blank,
+          size: 18,
+          color: checked ? scheme.primary : scheme.onSurfaceVariant,
+        );
+        if (onTaskToggle == null) return icon;
+        return GestureDetector(
+          onTap: () => onTaskToggle!(index, !checked),
+          child: icon,
+        );
       },
       imageBuilder: (uri, title, alt) {
         final reference = uri.toString();

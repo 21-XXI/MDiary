@@ -71,6 +71,18 @@ List<FencedBlock> findBlocks(String body) {
   return blocks;
 }
 
+/// 翻转正文第 [index] 个任务 checkbox（`- [ ]` ↔ `- [x]`），返回新正文。
+String flipTask(String body, int index, bool checked) {
+  final pattern = RegExp(r'^(\s*[-*+] \[)([ xX])(\])', multiLine: true);
+  var i = 0;
+  for (final match in pattern.allMatches(body)) {
+    if (i++ != index) continue;
+    final pos = match.start + match.group(1)!.length;
+    return body.replaceRange(pos, pos + 1, checked ? 'x' : ' ');
+  }
+  return body;
+}
+
 /// 替换第 [moduleIndex] 个模块块的内容（保留围栏语言），返回新正文。
 String replaceBlock(String body, int moduleIndex, String newContent) {
   final blocks = findBlocks(body);

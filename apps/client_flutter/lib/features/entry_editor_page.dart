@@ -480,6 +480,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           resolveName: _nameOfReference,
           onOpenLink: _onOpenReference,
           onModuleChanged: _onModuleChanged,
+          onTaskToggle: _onTaskToggle,
         );
       case EditorMode.split:
         return Row(
@@ -494,12 +495,21 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                 resolveName: _nameOfReference,
                 onOpenLink: _onOpenReference,
                 onModuleChanged: _onModuleChanged,
+                onTaskToggle: _onTaskToggle,
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 48),
               ),
             ),
           ],
         );
     }
+  }
+
+  /// 预览勾选普通任务：翻转正文第 index 个 checkbox 并立即落库。
+  void _onTaskToggle(int index, bool checked) {
+    final body = flipTask(_bodyController.text, index, checked);
+    if (body == _bodyController.text) return;
+    _bodyController.text = body;
+    _state.draftChanged(body: body, immediate: true);
   }
 
   /// 交互模块编辑：把新 JSON 写回正文对应代码块并立即落库。
