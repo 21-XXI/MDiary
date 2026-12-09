@@ -1,6 +1,12 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../data/models.dart';
+import '../../rag/agent_loop.dart';
+import '../../rag/model_registry.dart';
 import '../../state/app_scope.dart';
 import '../../state/app_state.dart';
 import 'assistant_cards.dart';
@@ -147,30 +153,68 @@ class _DrawerRootState extends State<_DrawerRoot> {
     }
   }
 
-  /// 搜问：RAG 检索 + 流式回答 → answer 卡片（来源可点）。
+  /// 搜问：应用内工具循环（与 MCP agent_ask 共用 runAgentLoop）→ answer 卡片。
   Future<void> _sendRag(String question) async {
     _add(AssistantMessage(role: 'user', text: '/问 $question'));
     setState(() => _busy = true);
+    final sources = <Map<String, Object?>>[];
     try {
-      final reply = await state.chatAsk(question);
-      final buffer = StringBuffer();
-      await for (final chunk in state.streamAnswer(question, reply.sources)) {
-        buffer.write(chunk);
-      }
+      final answer = await runAgentLoop(
+        complete: (prompt) => state.completeForRole(ModelRole.chat, prompt),
+        dispatch: (tool, args) async {
+          switch (tool) {
+            case 'search_diary':
+              final hits = await state.ragSearch(
+                '${args['query'] ?? question}',
+                k: (args['k'] is num) ? (args['k']! as num).toInt() : 5,
+              );
+              for (final hit in hits) {
+                sources.add(<String, Object?>{
+                  'label': hit.label,
+                  'entryId': hit.entryId,
+                });
+              }
+              return jsonEncode(<Object?>[
+                for (final hit in hits) hit.toJson(),
+              ]);
+            case 'get_entry':
+              final id = args['id'];
+              final date = args['date'];
+              Entry? entry;
+              if (id is String && id.trim().isNotEmpty) {
+                entry = state.entryRepo.findById(id.trim());
+              } else if (date is String) {
+                entry = state.entryRepo.findLatestOn(
+                  DateTime.tryParse(date) ?? DateTime.now(),
+                );
+              }
+              if (entry == null || entry.isDeleted) {
+                return jsonEncode(<String, Object?>{'error': '条目不存在'});
+              }
+              return jsonEncode(<String, Object?>{
+                'id': entry.id,
+                'title': entry.title,
+                'date': entry.entryDate.toIso8601String(),
+                'body': entry.bodyMd,
+              });
+            case 'get_soul':
+              return state.soulMarkdown() ?? '（soul 未生成）';
+            default:
+              return jsonEncode(<String, Object?>{'error': '未知工具'});
+          }
+        },
+        allowedTools: const <String>{'search_diary', 'get_entry', 'get_soul'},
+        question: question,
+        maxSteps: state.agentConfig.maxSteps,
+      );
       if (!mounted) return;
       _add(
         AssistantMessage(
           role: 'card',
           card: <String, Object?>{
             'type': 'answer',
-            'text': buffer.toString(),
-            'sources': <Object?>[
-              for (final hit in reply.sources)
-                <String, Object?>{
-                  'label': hit.label,
-                  'entryId': hit.entryId,
-                },
-            ],
+            'text': answer,
+            'sources': sources,
           },
         ),
       );
@@ -180,6 +224,52 @@ class _DrawerRootState extends State<_DrawerRoot> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// slash 命令：/切分 [dir]、/计划 [dir] [N天] [H小时]、/蒸馏、/设置。
+  void _runCommand(String text) {
+    if (text == '/蒸馏') {
+      _onChip('蒸馏');
+      return;
+    }
+    if (text == '/设置') {
+      _onChip('设置');
+      return;
+    }
+    if (text.startsWith('/切分') || text.startsWith('/计划')) {
+      final mode = text.startsWith('/切分') ? 'segment' : 'plan';
+      final rest = text.substring(3).trim();
+      final dirMatch = RegExp(r'^"([^"]+)"|^(\S+)').firstMatch(rest);
+      final dir = dirMatch?.group(1) ?? dirMatch?.group(2);
+      if (dir != null && Directory(dir).existsSync()) {
+        var days = 7;
+        var hours = 2.0;
+        final daysMatch = RegExp(r'(\d+)\s*天').firstMatch(rest);
+        final hoursMatch = RegExp(r'(\d+(?:\.\d+)?)\s*小时').firstMatch(rest);
+        if (daysMatch != null) days = int.tryParse(daysMatch.group(1)!) ?? 7;
+        if (hoursMatch != null) {
+          hours = double.tryParse(hoursMatch.group(1)!) ?? 2;
+        }
+        _add(
+          AssistantMessage(
+            role: 'card',
+            card: <String, Object?>{
+              'type': 'import',
+              'mode': mode,
+              'folder': dir,
+              'days': days,
+              'hours': hours,
+              'start': DateTime.now().toIso8601String(),
+              'status': 'running',
+            },
+          ),
+        );
+      } else {
+        _pickFolderThenCard(mode);
+      }
+      return;
+    }
+    _sendPlain(text);
   }
 
   Future<void> _pickFolderThenCard(String mode) async {
@@ -254,6 +344,8 @@ class _DrawerRootState extends State<_DrawerRoot> {
     _input.clear();
     if (text.startsWith('/问 ')) {
       _sendRag(text.substring(4).trim());
+    } else if (text.startsWith('/')) {
+      _runCommand(text);
     } else {
       _sendPlain(text);
     }

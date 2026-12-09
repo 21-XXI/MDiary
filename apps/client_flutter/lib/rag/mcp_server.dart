@@ -9,6 +9,7 @@ import '../data/attachment_store.dart';
 import '../data/entry_repository.dart';
 import '../data/models.dart';
 import '../data/tag_repository.dart';
+import 'agent_loop.dart';
 import 'answer.dart';
 import 'chat.dart';
 import 'rag_service.dart';
@@ -450,8 +451,7 @@ class McpServer {
     });
   }
 
-  /// 受限工具循环（ReAct）：模型每步输出 {"tool","args"} 或 {"answer"}；
-  /// 只允许只读工具，步数上限 [agentMaxSteps]。
+  /// 受限工具循环（ReAct）：与应用内助手共用 [runAgentLoop]。
   Future<String> _agentAsk(Map<String, Object?> args) async {
     final question = args['question'];
     if (question is! String || question.trim().isEmpty) {
@@ -459,48 +459,19 @@ class McpServer {
     }
     final complete =
         completer ?? (prompt) => (answerer ?? OllamaAnswerer()).complete(prompt);
-    final protocol =
-        '你是日记库 agent。可用工具：search_diary{"query","k"} / '
-        'get_entry{"id"或"date"} / get_soul{}'
-        '${allowWeb ? ' / web_search{"query"} / save_material{"name","text"}' : ''}。'
-        '每步只输出一个 JSON：{"tool":"工具名","args":{...}} 或 '
-        '{"answer":"最终中文回答"}。不要输出其它内容。';
-    final observations = StringBuffer();
-    for (var step = 0; step < agentMaxSteps; step++) {
-      final raw = await complete(
-        '$protocol\n\n问题：$question\n'
-        '${observations.isEmpty ? '' : '已有观察：\n$observations'}',
-      );
-      final decoded = _firstJson(raw);
-      if (decoded == null) {
-        throw McpToolError('agent 模型没有返回合法 JSON');
-      }
-      final answer = decoded['answer'];
-      if (answer is String && answer.trim().isNotEmpty) return answer.trim();
-      final tool = decoded['tool'];
-      if (tool is! String || !_agentTools.contains(tool)) {
-        throw McpToolError('agent 请求了不可用工具：$tool');
-      }
-      final toolArgs = decoded['args'] is Map<String, Object?>
-          ? decoded['args']! as Map<String, Object?>
-          : <String, Object?>{};
-      final result = await _dispatch(tool, toolArgs);
-      observations.writeln(
-        '[$tool] ${result.length > 1500 ? result.substring(0, 1500) : result}',
-      );
-    }
-    throw McpToolError('agent 在 $agentMaxSteps 步内没有给出最终回答');
-  }
-
-  static Map<String, dynamic>? _firstJson(String raw) {
-    final start = raw.indexOf('{');
-    final end = raw.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
     try {
-      final decoded = jsonDecode(raw.substring(start, end + 1));
-      return decoded is Map<String, dynamic> ? decoded : null;
-    } on FormatException {
-      return null;
+      return await runAgentLoop(
+        complete: complete,
+        dispatch: (tool, toolArgs) => _dispatch(tool, toolArgs),
+        allowedTools: _agentTools,
+        question: question.trim(),
+        maxSteps: agentMaxSteps,
+        extraToolsProtocol: allowWeb
+            ? ' / web_search{"query"} / save_material{"name","text"}'
+            : '',
+      );
+    } on StateError catch (error) {
+      throw McpToolError(error.message);
     }
   }
 

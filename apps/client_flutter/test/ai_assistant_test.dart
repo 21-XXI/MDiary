@@ -15,6 +15,7 @@ import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/markdown_io.dart';
 import 'package:mdiary/data/meta_repository.dart';
 import 'package:mdiary/features/assistant/assistant_store.dart';
+import 'package:mdiary/rag/agent_loop.dart';
 import 'package:mdiary/features/home_page.dart';
 import 'package:mdiary/state/app_scope.dart';
 import 'package:mdiary/state/app_state.dart';
@@ -89,6 +90,48 @@ void main() {
     expect(File('${store.legacyChatPath}.migrated').existsSync(), isTrue);
     store.migrateLegacyChat();
     expect(store.loadSessions().length, 1, reason: '幂等');
+  });
+
+  test('runAgentLoop：两步回答/越权拒绝/超步数报错', () async {
+    var step = 0;
+    final seen = <String>[];
+    final answer = await runAgentLoop(
+      complete: (prompt) async {
+        step++;
+        return step == 1
+            ? '{"tool":"search_diary","args":{"query":"西湖"}}'
+            : '{"answer":"最终"}';
+      },
+      dispatch: (tool, args) async {
+        seen.add(tool);
+        return '[]';
+      },
+      allowedTools: const <String>{'search_diary'},
+      question: 'q',
+    );
+    expect(answer, '最终');
+    expect(seen, <String>['search_diary']);
+
+    await expectLater(
+      runAgentLoop(
+        complete: (prompt) async => '{"tool":"drop_table","args":{}}',
+        dispatch: (tool, args) async => '',
+        allowedTools: const <String>{'search_diary'},
+        question: 'q',
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    await expectLater(
+      runAgentLoop(
+        complete: (prompt) async => '{"tool":"search_diary","args":{}}',
+        dispatch: (tool, args) async => '[]',
+        allowedTools: const <String>{'search_diary'},
+        question: 'q',
+        maxSteps: 2,
+      ),
+      throwsA(isA<StateError>()),
+    );
   });
 
   testWidgets('抽屉开关 + Esc 收起 + 旧导航已删', (tester) async {
