@@ -28,6 +28,7 @@ class MarkdownView extends StatelessWidget {
     this.emoji = const <String, String>{},
     this.onModuleChanged,
     this.onTaskToggle,
+    this.resolveNote,
   });
 
   final String data;
@@ -49,6 +50,9 @@ class MarkdownView extends StatelessWidget {
 
   /// 普通任务列表 `- [ ]` 预览勾选回写：(全局序号, 新勾选态)；null 时静态。
   final void Function(int index, bool checked)? onTaskToggle;
+
+  /// `![[slug]]` 嵌入用：按 slug 取子笔记正文；null 时嵌入卡片显示缺失。
+  final String? Function(String slug)? resolveNote;
 
   @override
   Widget build(BuildContext context) {
@@ -74,6 +78,13 @@ class MarkdownView extends StatelessWidget {
       if (segment.math != null) return MathBlockView(tex: segment.math!);
       if (segment.mermaid != null) {
         return MermaidCard(source: segment.mermaid!);
+      }
+      if (segment.embedSlug != null) {
+        return _EmbedCard(
+          slug: segment.embedSlug!,
+          text: resolveNote?.call(segment.embedSlug!),
+          onOpen: () => onOpenLink?.call('wiki:${segment.embedSlug}'),
+        );
       }
       return _moduleBlock(context, segment);
     }
@@ -133,9 +144,12 @@ class MarkdownView extends StatelessWidget {
       data: markdown,
       selectable: true,
       styleSheet: _buildStyleSheet(context),
-      inlineSyntaxes: <md.InlineSyntax>[MathInlineSyntax()],
+      inlineSyntaxes: <md.InlineSyntax>[MathInlineSyntax(), WikiInlineSyntax()],
       builders: <String, MarkdownElementBuilder>{
         'mathinline': MathInlineBuilder(),
+        'wiki': _WikiLinkBuilder(
+          onTap: (slug) => onOpenLink?.call('wiki:$slug'),
+        ),
       },
       checkboxBuilder: (checked) {
         final index = nextTaskIndex();
@@ -261,6 +275,93 @@ class MarkdownView extends StatelessWidget {
         fontWeight: FontWeight.w600,
         decoration: TextDecoration.underline,
         decorationColor: scheme.tertiary,
+      ),
+    );
+  }
+}
+
+/// wiki 内链渲染：下划线主色文字，点击应用内打开子笔记。
+class _WikiLinkBuilder extends MarkdownElementBuilder {
+  _WikiLinkBuilder({required this.onTap});
+
+  final void Function(String slug) onTap;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    md.Element element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final slug = element.textContent;
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () => onTap(slug),
+      child: Text(
+        '[[$slug]]',
+        style: (preferredStyle ?? parentStyle ?? const TextStyle()).copyWith(
+          color: scheme.primary,
+          decoration: TextDecoration.underline,
+        ),
+      ),
+    );
+  }
+}
+
+/// `![[slug]]` 嵌入卡片：子笔记摘要 + 打开按钮。
+class _EmbedCard extends StatelessWidget {
+  const _EmbedCard({
+    required this.slug,
+    required this.text,
+    required this.onOpen,
+  });
+
+  final String slug;
+  final String? text;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final body = text?.trim() ?? '';
+    final excerpt = body.length <= 200 ? body : '${body.substring(0, 200)}…';
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.description_outlined, size: 16, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '嵌入 · $slug',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '打开子笔记',
+                icon: const Icon(Icons.open_in_new, size: 16),
+                onPressed: onOpen,
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            body.isEmpty ? '（子笔记不存在或为空）' : excerpt,
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
       ),
     );
   }

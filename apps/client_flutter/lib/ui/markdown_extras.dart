@@ -14,26 +14,37 @@ class MarkdownSegment {
       mermaid = null,
       moduleLang = null,
       moduleContent = null,
-      moduleIndex = -1;
+      moduleIndex = -1,
+      embedSlug = null;
   const MarkdownSegment.math(this.math)
     : text = null,
       mermaid = null,
       moduleLang = null,
       moduleContent = null,
-      moduleIndex = -1;
+      moduleIndex = -1,
+      embedSlug = null;
   const MarkdownSegment.mermaid(this.mermaid)
     : text = null,
       math = null,
       moduleLang = null,
       moduleContent = null,
-      moduleIndex = -1;
+      moduleIndex = -1,
+      embedSlug = null;
   const MarkdownSegment.module(
     this.moduleLang,
     this.moduleContent,
     this.moduleIndex,
   ) : text = null,
       math = null,
-      mermaid = null;
+      mermaid = null,
+      embedSlug = null;
+  const MarkdownSegment.embed(this.embedSlug)
+    : text = null,
+      math = null,
+      mermaid = null,
+      moduleLang = null,
+      moduleContent = null,
+      moduleIndex = -1;
 
   final String? text;
   final String? math;
@@ -41,6 +52,9 @@ class MarkdownSegment {
   final String? moduleLang;
   final String? moduleContent;
   final int moduleIndex;
+
+  /// `![[slug]]` 嵌入的子笔记 slug。
+  final String? embedSlug;
 }
 
 /// 把正文切成普通 Markdown / `$$...$$` / ```mermaid 三类片段。
@@ -74,6 +88,14 @@ List<MarkdownSegment> splitMarkdownSegments(String data) {
       }
       segments.add(
         MarkdownSegment.module(lang, code.join('\n'), moduleIndex++),
+      );
+      continue;
+    }
+
+    if (trimmed.startsWith('![[') && trimmed.endsWith(']]')) {
+      flushText();
+      segments.add(
+        MarkdownSegment.embed(trimmed.substring(3, trimmed.length - 2).trim()),
       );
       continue;
     }
@@ -118,6 +140,19 @@ List<MarkdownSegment> splitMarkdownSegments(String data) {
   }
   flushText();
   return segments;
+}
+
+/// wiki 内链：`[[slug]]` → 应用内打开子笔记。
+class WikiInlineSyntax extends md.InlineSyntax {
+  WikiInlineSyntax() : super(r'\[\[([^\]\n]+)\]\]');
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final slug = (match[1] ?? '').trim();
+    if (slug.isEmpty) return false;
+    parser.addNode(md.Element.text('wiki', slug));
+    return true;
+  }
 }
 
 /// 行内公式：`$E=mc^2$`（不匹配 `$$`）。

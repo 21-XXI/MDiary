@@ -175,8 +175,79 @@ class McpServer {
         return _webSearch(args);
       case 'save_material':
         return _saveMaterial(args);
+      case 'update_block':
+        return _updateBlock(args);
     }
     throw McpToolError('Unknown tool: $name');
+  }
+
+  /// agent 改模块状态：替换第 index 个 ```lang 块内容（需 --allow-write）。
+  String _updateBlock(Map<String, Object?> args) {
+    if (!allowWrite) {
+      throw McpToolError('写入未启用：MCP 启动加 --allow-write');
+    }
+    final id = args['entry_id'];
+    final lang = args['lang'];
+    final json = args['json'];
+    var index = 0;
+    if (args['index'] is num) index = (args['index']! as num).toInt();
+    if (id is! String || lang is! String || json is! String) {
+      throw McpToolError('entry_id / lang / json 必填');
+    }
+    final entry = entries.findById(id.trim());
+    if (entry == null || entry.isDeleted) {
+      throw McpToolError('条目不存在（或已在回收站）');
+    }
+    final body = entry.bodyMd;
+    final lines = body.split('\n');
+    var offset = 0;
+    var seen = 0;
+    int? start;
+    int? end;
+    for (var i = 0; i < lines.length; i++) {
+      final trimmed = lines[i].trimLeft();
+      if (trimmed.startsWith('```')) {
+        final blockLang = trimmed.substring(3).trim();
+        final blockStart = offset;
+        var j = i + 1;
+        var closed = false;
+        while (j < lines.length) {
+          if (lines[j].trimLeft().startsWith('```')) {
+            closed = true;
+            break;
+          }
+          j++;
+        }
+        if (closed) {
+          var blockEnd = blockStart;
+          for (var k = i; k <= j; k++) {
+            blockEnd += lines[k].length + 1;
+          }
+          if (blockLang == lang) {
+            if (seen == index) {
+              start = blockStart;
+              end = blockEnd > body.length ? body.length : blockEnd;
+              break;
+            }
+            seen++;
+          }
+          offset = blockEnd;
+          i = j;
+          continue;
+        }
+      }
+      offset += lines[i].length + 1;
+    }
+    if (start == null || end == null) {
+      throw McpToolError('找不到第 $index 个 ```$lang 块');
+    }
+    final next = body.replaceRange(start, end, '```$lang\n$json\n```');
+    entries.saveContent(entry.id, body: next);
+    return jsonEncode(<String, Object?>{
+      'id': entry.id,
+      'lang': lang,
+      'index': index,
+    });
   }
 
   String get _dataRoot =>
@@ -640,7 +711,12 @@ class McpServer {
     ..._readToolNames,
     'ask_diary',
     'agent_ask',
-    if (allowWrite) ...<String>{'create_entry', 'append_entry', 'plan_study'},
+    if (allowWrite) ...<String>{
+      'create_entry',
+      'append_entry',
+      'plan_study',
+      'update_block',
+    },
     if (allowWeb) ...<String>{'web_search', 'save_material'},
   };
 
@@ -752,6 +828,26 @@ class McpServer {
             'query': <String, Object?>{'type': 'string'},
           },
           'required': <String>['query'],
+        },
+      },
+      <String, Object?>{
+        'name': 'update_block',
+        'annotations': <String, Object?>{'readOnlyHint': false},
+        'description':
+            '替换日记正文第 index 个 ```lang 模块块内容（todo/记账/阅读状态），'
+            '需 --allow-write。json 为模块状态 JSON 字符串。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'entry_id': <String, Object?>{'type': 'string'},
+            'lang': <String, Object?>{
+              'type': 'string',
+              'description': 'mdiary-todo / mdiary-ledger / mdiary-reading',
+            },
+            'index': <String, Object?>{'type': 'integer', 'description': '默认 0'},
+            'json': <String, Object?>{'type': 'string'},
+          },
+          'required': <String>['entry_id', 'lang', 'json'],
         },
       },
       <String, Object?>{

@@ -523,6 +523,65 @@ void main() {
     db.dispose();
   }, skip: skip);
 
+  test('update_block：门禁 + 替换第 n 个模块块', () async {
+    final db = AppDatabase.open(p.join(sandbox.path, 'blk.sqlite'));
+    final entries = EntryRepository(db);
+    final attachments = AttachmentRepository(db);
+    final tags = TagRepository(db);
+    final store = AttachmentStore(
+      Directory(p.join(sandbox.path, 'att-blk')),
+      blobs: attachments,
+    );
+    final entry = entries.create(deviceId: 'd', title: '导览');
+    entries.saveContent(
+      entry.id,
+      body: '```mdiary-todo\n{"items":[]}\n```\n中段\n'
+          '```mdiary-todo\n{"items":[{"id":"1","text":"旧"}]}\n```\n',
+    );
+    final gated = McpServer(
+      libraryRoot: sandbox.path,
+      entries: entries,
+      attachments: attachments,
+      tags: tags,
+      store: store,
+    );
+    final denied = await gated.handle(<String, Object?>{
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'tools/call',
+      'params': <String, Object?>{
+        'name': 'update_block',
+        'arguments': <String, Object?>{
+          'entry_id': entry.id,
+          'lang': 'mdiary-todo',
+          'json': '{"items":[]}',
+        },
+      },
+    });
+    expect(denied!['error'], isNotNull);
+
+    final server = McpServer(
+      libraryRoot: sandbox.path,
+      entries: entries,
+      attachments: attachments,
+      tags: tags,
+      store: store,
+      allowWrite: true,
+    );
+    final result = await call(server, 'update_block', <String, Object?>{
+      'entry_id': entry.id,
+      'lang': 'mdiary-todo',
+      'index': 1,
+      'json': '{"items":[{"id":"1","text":"新","done":true}]}',
+    });
+    expect(result['isError'], isNull);
+    final body = entries.findById(entry.id)!.bodyMd;
+    expect(body, contains('"text":"新"'));
+    expect(body, contains('中段'));
+    expect(body.indexOf('"items":[]'), lessThan(body.indexOf('中段')));
+    db.dispose();
+  }, skip: skip);
+
   test('parseDuckDuckGo：标题/直链/摘要与 uddg 解码', () {
     const html =
         '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=x">Title <b>A</b></a>'

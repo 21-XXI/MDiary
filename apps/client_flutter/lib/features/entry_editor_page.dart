@@ -105,7 +105,65 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   void _onBodyChanged(String value) {
     _state.draftChanged(body: value);
+    // wiki 补全触发：行尾未闭合的 `[[前缀`。
+    final trigger = RegExp(r'\[\[([^\]\n]*)$').firstMatch(value);
+    _wikiQuery = trigger?.group(1);
     setState(() {});
+  }
+
+  String? _wikiQuery;
+
+  String? _resolveNoteText(String slug) {
+    final note = noteBySlug(_attachments, slug);
+    if (note == null) return null;
+    return _state.attachmentText(note);
+  }
+
+  List<Attachment> get _wikiSuggestions {
+    final query = _wikiQuery;
+    if (query == null) return const <Attachment>[];
+    return <Attachment>[
+      for (final attachment in _attachments)
+        if (isNoteAttachment(attachment) &&
+            noteSlug(attachment.filename).contains(query))
+          attachment,
+    ];
+  }
+
+  void _insertWiki(String slug) {
+    final value = _bodyController.text;
+    final trigger = RegExp(r'\[\[([^\]\n]*)$').firstMatch(value);
+    if (trigger == null) return;
+    final next = value.replaceRange(trigger.start, trigger.end, '[[$slug]]');
+    _bodyController.text = next;
+    _wikiQuery = null;
+    _onBodyChanged(next);
+  }
+
+  /// wiki 补全条：输入 `[[` 时列出匹配子笔记，点选插入闭合链接。
+  Widget _buildWikiBar(BuildContext context) {
+    final suggestions = _wikiSuggestions;
+    if (_wikiQuery == null || suggestions.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: <Widget>[
+          Text('[[ 补全', style: theme.textTheme.labelSmall),
+          for (final note in suggestions.take(8))
+            ActionChip(
+              label: Text(noteSlug(note.filename)),
+              onPressed: () => _insertWiki(noteSlug(note.filename)),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _insertAttachment() async {
@@ -226,6 +284,16 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   }
 
   void _onOpenReference(String reference) {
+    // wiki 内链 / 嵌入卡片打开：[[slug]] → 子笔记。
+    if (reference.startsWith('wiki:')) {
+      final note = noteBySlug(_attachments, reference.substring(5));
+      if (note != null) {
+        _showNoteDialog(existing: note);
+        return;
+      }
+      _showMessage('子笔记不存在：${reference.substring(5)}');
+      return;
+    }
     // 三级架构内链：子 md 在应用内打开编辑，不丢给系统编辑器。
     final sha = shaFromAssetsRef(reference);
     if (sha != null) {
@@ -311,6 +379,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           const Divider(height: 1),
           _buildAttachmentStrip(context),
         ],
+        _buildWikiBar(context),
         const Divider(height: 1),
         _buildFooter(context, scheme),
       ],
@@ -324,6 +393,16 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       for (final attachment in _attachments)
         if (isNoteAttachment(attachment)) attachment,
     ];
+    // 反链统计：其它子笔记正文里 [[slug]] 指向本篇的次数。
+    final incoming = <String, int>{};
+    for (final source in notes) {
+      final text = _state.attachmentText(source) ?? '';
+      for (final match
+          in RegExp(r'\[\[([^\]\n]+)\]\]').allMatches(text)) {
+        final target = match.group(1)!.trim();
+        incoming[target] = (incoming[target] ?? 0) + 1;
+      }
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -367,7 +446,8 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          noteSlug(note.filename),
+                          '${noteSlug(note.filename)}'
+                          '${(incoming[noteSlug(note.filename)] ?? 0) > 0 ? ' · 被引 ${incoming[noteSlug(note.filename)]} 次' : ''}',
                           style: theme.textTheme.labelSmall,
                         ),
                         onTap: () => _showNoteDialog(existing: note),
@@ -703,6 +783,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           onOpenLink: _onOpenReference,
           onModuleChanged: _onModuleChanged,
           onTaskToggle: _onTaskToggle,
+          resolveNote: _resolveNoteText,
         );
       case EditorMode.split:
         return Row(
@@ -718,6 +799,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                 onOpenLink: _onOpenReference,
                 onModuleChanged: _onModuleChanged,
                 onTaskToggle: _onTaskToggle,
+                resolveNote: _resolveNoteText,
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 48),
               ),
             ),

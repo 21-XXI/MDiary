@@ -18,6 +18,7 @@ import 'package:mdiary/features/child_note_page.dart';
 import 'package:mdiary/features/entry_editor_page.dart';
 import 'package:mdiary/state/app_scope.dart';
 import 'package:mdiary/state/app_state.dart';
+import 'package:mdiary/ui/markdown_extras.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart';
 
@@ -49,6 +50,12 @@ void main() {
     expect(isNoteAttachment(note), isTrue);
     expect(noteBySlug(<Attachment>[note], '学习笔记')?.id, '1');
     expect(noteBySlug(<Attachment>[note], '不存在'), isNull);
+  });
+
+  test('![[slug]] 切为嵌入分段', () {
+    final segments = splitMarkdownSegments('前文\n![[学习笔记]]\n后文\n');
+    expect(segments.length, 3);
+    expect(segments[1].embedSlug, '学习笔记');
   });
 
   // 三栏/应用内导航的 widget 验证放在 E4 构建后人工验收（dialog 光标闪烁使
