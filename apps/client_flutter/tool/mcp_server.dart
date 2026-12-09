@@ -125,6 +125,7 @@ Future<void> main(List<String> args) async {
     store: store,
     rag: rag,
     allowWrite: allowWrite,
+    allowWeb: agentConfig.allowWebSearch,
     answerer: answerer,
     completer: answerer.complete,
     agentMaxSteps: agentConfig.maxSteps,

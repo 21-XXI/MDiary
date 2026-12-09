@@ -12,6 +12,7 @@ class AgentConfig {
     this.allowWriteDiary = true,
     this.allowReadSkill = true,
     this.allowSearchDiary = false,
+    this.allowWebSearch = false,
     this.logEnabled = true,
   });
 
@@ -21,6 +22,9 @@ class AgentConfig {
   final bool allowWriteDiary;
   final bool allowReadSkill;
   final bool allowSearchDiary;
+
+  /// 允许 agent 工具循环联网搜索（web_search/save_material），默认关。
+  final bool allowWebSearch;
   final bool logEnabled;
 
   AgentConfig copyWith({
@@ -30,6 +34,7 @@ class AgentConfig {
     bool? allowWriteDiary,
     bool? allowReadSkill,
     bool? allowSearchDiary,
+    bool? allowWebSearch,
     bool? logEnabled,
   }) => AgentConfig(
     maxSteps: maxSteps ?? this.maxSteps,
@@ -38,6 +43,7 @@ class AgentConfig {
     allowWriteDiary: allowWriteDiary ?? this.allowWriteDiary,
     allowReadSkill: allowReadSkill ?? this.allowReadSkill,
     allowSearchDiary: allowSearchDiary ?? this.allowSearchDiary,
+    allowWebSearch: allowWebSearch ?? this.allowWebSearch,
     logEnabled: logEnabled ?? this.logEnabled,
   );
 
@@ -48,6 +54,7 @@ class AgentConfig {
     'allow_write_diary': allowWriteDiary,
     'allow_read_skill': allowReadSkill,
     'allow_search_diary': allowSearchDiary,
+    'allow_web_search': allowWebSearch,
     'log_enabled': logEnabled,
   };
 
@@ -60,6 +67,7 @@ class AgentConfig {
     allowWriteDiary: json['allow_write_diary'] != false,
     allowReadSkill: json['allow_read_skill'] != false,
     allowSearchDiary: json['allow_search_diary'] == true,
+    allowWebSearch: json['allow_web_search'] == true,
     logEnabled: json['log_enabled'] != false,
   );
 }

@@ -97,8 +97,18 @@ MCP 的 agent（Qwen Code / Claude / DSH 等）。协议与工具逻辑在 `lib/
 | `agent_ask` | `question` | 受限工具循环 agent（只读工具，步数上限取 agents.json maxSteps）的最终回答 |
 | `create_entry`（--allow-write） | `title`/`body`/`date` | 新建日记，返回 id |
 | `append_entry`（--allow-write） | `id`/`text` | 向已有日记追加正文 |
+| `plan_study`（--allow-write） | `folder`/`text` + `start_date`/`days`/`hours_per_day` | 学习资料排期成按日期学习计划并导入当前库 |
 
-写入默认关闭：不加 `--allow-write` 时这两个工具不出现在 tools/list，调用报 -32602。
+写入默认关闭：不加 `--allow-write` 时这些工具不出现在 tools/list，调用报 -32602。
+
+联网工具（默认关，Agent 设置「联网搜索」/ agents.json `allow_web_search`）：
+
+| 工具 | 入参 | 返回 |
+|---|---|---|
+| `web_search` | `query` | DuckDuckGo 结果（标题/直链/摘要 ≤8 条，无 Key） |
+| `save_material` | `name`/`text` | 存到 `<数据目录>/materials/<时间戳>/`，返回 folder 可喂 `plan_study` |
+
+「搜 → 存材料 → plan_study 排期导入」一键链由此成立；agent_ask 循环内同样可用这两个工具。
 
 ### 启动与配置
 

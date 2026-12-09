@@ -483,6 +483,57 @@ void main() {
     expect(setupEntries.findById(id)?.bodyMd, contains('追加一段'));
   }, skip: skip);
 
+  test('web 工具：默认门禁；开启后 save_material 落材料文件夹', () async {
+    final gated = await buildServer();
+    final denied = await gated.handle(<String, Object?>{
+      'jsonrpc': '2.0',
+      'id': 5,
+      'method': 'tools/call',
+      'params': <String, Object?>{
+        'name': 'web_search',
+        'arguments': <String, Object?>{'query': 'x'},
+      },
+    });
+    expect(denied!['error'], isNotNull);
+
+    final db = AppDatabase.open(p.join(sandbox.path, 'web.sqlite'));
+    final entries = EntryRepository(db);
+    final attachments = AttachmentRepository(db);
+    final tags = TagRepository(db);
+    final store = AttachmentStore(
+      Directory(p.join(sandbox.path, 'att-web')),
+      blobs: attachments,
+    );
+    final server = McpServer(
+      libraryRoot: sandbox.path,
+      entries: entries,
+      attachments: attachments,
+      tags: tags,
+      store: store,
+      allowWeb: true,
+    );
+    final saved = await call(server, 'save_material', <String, Object?>{
+      'name': 'dart 教程',
+      'text': '# Dart\n异步基础',
+    });
+    expect(saved['isError'], isNull);
+    final payload = jsonDecode(textOf(saved)) as Map<String, Object?>;
+    expect(File(payload['path']! as String).existsSync(), isTrue);
+    expect(payload['folder'], contains('materials'));
+    db.dispose();
+  }, skip: skip);
+
+  test('parseDuckDuckGo：标题/直链/摘要与 uddg 解码', () {
+    const html =
+        '<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fa&amp;rut=x">Title <b>A</b></a>'
+        '<a class="result__snippet" href="#">Snippet <b>one</b></a>';
+    final results = McpServer.parseDuckDuckGo(html);
+    expect(results.length, 1);
+    expect(results.single['url'], 'https://example.com/a');
+    expect(results.single['title'], 'Title A');
+    expect(results.single['snippet'], 'Snippet one');
+  });
+
   test('只读边界：MCP 连接写库直接抛错', () async {
     await buildServer();
     expect(

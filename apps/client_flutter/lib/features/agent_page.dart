@@ -113,6 +113,16 @@ class _AgentPageState extends State<AgentPage> {
                   subtitle: const Text('当前记忆对话只用 skill，不检索'),
                 ),
                 SwitchListTile(
+                  value: config.allowWebSearch,
+                  onChanged: (value) => state.setAgentConfig(
+                    config.copyWith(allowWebSearch: value),
+                  ),
+                  title: const Text('联网搜索（web_search）'),
+                  subtitle: const Text(
+                    'agent 工具循环可搜网页并把结果存成材料文件夹；默认关',
+                  ),
+                ),
+                SwitchListTile(
                   value: config.logEnabled,
                   onChanged: (value) => state.setAgentConfig(
                     config.copyWith(logEnabled: value),

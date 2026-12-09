@@ -29,6 +29,7 @@ class McpServer {
     required this.store,
     this.rag,
     this.allowWrite = false,
+    this.allowWeb = false,
     this.answerer,
     this.completer,
     this.agentMaxSteps = 3,
@@ -45,6 +46,9 @@ class McpServer {
 
   /// 写入工具（create_entry/append_entry）默认关闭；CLI --allow-write 显式开启。
   final bool allowWrite;
+
+  /// 联网搜索工具（web_search/save_material）默认关闭；agents.json allow_web_search。
+  final bool allowWeb;
 
   /// ask_diary / agent_ask 用的模型（默认本地 Ollama）；测试可注入。
   final Answerer? answerer;
@@ -167,8 +171,101 @@ class McpServer {
         return _appendEntry(args);
       case 'plan_study':
         return _planStudy(args);
+      case 'web_search':
+        return _webSearch(args);
+      case 'save_material':
+        return _saveMaterial(args);
     }
     throw McpToolError('Unknown tool: $name');
+  }
+
+  String get _dataRoot =>
+      p.basename(libraryRoot) == 'db' ? p.dirname(libraryRoot) : libraryRoot;
+
+  /// 联网搜索（DuckDuckGo html，无 Key）；结果供 agent 存材料后排期。
+  Future<String> _webSearch(Map<String, Object?> args) async {
+    if (!allowWeb) {
+      throw McpToolError('联网搜索未启用：Agent 设置打开「联网搜索」');
+    }
+    final query = args['query'];
+    if (query is! String || query.trim().isEmpty) {
+      throw McpToolError('query 必填');
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final request = await client.getUrl(
+        Uri.parse(
+          'https://html.duckduckgo.com/html/?q=${Uri.encodeQueryComponent(query.trim())}',
+        ),
+      );
+      request.headers.set('User-Agent', 'Mozilla/5.0 (MDiary agent)');
+      final response = await request.close().timeout(
+        const Duration(seconds: 20),
+      );
+      final html = await response.transform(utf8.decoder).join();
+      return jsonEncode(<String, Object?>{
+        'query': query.trim(),
+        'results': parseDuckDuckGo(html),
+      });
+    } on Object catch (error) {
+      throw McpToolError('web_search 失败：$error');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 解析 DuckDuckGo html 结果（标题/直链/摘要），最多 8 条。
+  static List<Map<String, String>> parseDuckDuckGo(String html) {
+    final out = <Map<String, String>>[];
+    final pattern = RegExp(
+      r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>'
+      r'[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)</a>',
+      caseSensitive: false,
+    );
+    for (final match in pattern.allMatches(html)) {
+      var url = _stripTags(match.group(1)!);
+      final uddg = Uri.tryParse(url)?.queryParameters['uddg'];
+      if (uddg != null && uddg.isNotEmpty) url = uddg;
+      out.add(<String, String>{
+        'url': url,
+        'title': _stripTags(match.group(2)!),
+        'snippet': _stripTags(match.group(3)!),
+      });
+      if (out.length >= 8) break;
+    }
+    return out;
+  }
+
+  static String _stripTags(String html) => html
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#x27;', "'")
+      .replaceAll('&nbsp;', ' ')
+      .trim();
+
+  /// 把搜到/整理的文本存成材料文件，返回所在文件夹（可直接喂 plan_study）。
+  Future<String> _saveMaterial(Map<String, Object?> args) async {
+    if (!allowWeb) {
+      throw McpToolError('联网搜索未启用：Agent 设置打开「联网搜索」');
+    }
+    final name = args['name'];
+    final text = args['text'];
+    if (name is! String || text is! String || text.trim().isEmpty) {
+      throw McpToolError('name 与 text 必填');
+    }
+    final safe = p.basename(name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '-'));
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final folder = Directory(p.join(_dataRoot, 'materials', '$stamp'));
+    folder.createSync(recursive: true);
+    final file = File(p.join(folder.path, safe.endsWith('.md') ? safe : '$safe.md'));
+    file.writeAsStringSync(text, flush: true);
+    return jsonEncode(<String, Object?>{
+      'path': file.path,
+      'folder': folder.path,
+    });
   }
 
   /// 学习资料 → 按日期的学习计划 → 导入**当前库**（需 --allow-write）。
@@ -291,9 +388,10 @@ class McpServer {
     }
     final complete =
         completer ?? (prompt) => (answerer ?? OllamaAnswerer()).complete(prompt);
-    const protocol =
+    final protocol =
         '你是日记库 agent。可用工具：search_diary{"query","k"} / '
-        'get_entry{"id"或"date"} / get_soul{}。'
+        'get_entry{"id"或"date"} / get_soul{}'
+        '${allowWeb ? ' / web_search{"query"} / save_material{"name","text"}' : ''}。'
         '每步只输出一个 JSON：{"tool":"工具名","args":{...}} 或 '
         '{"answer":"最终中文回答"}。不要输出其它内容。';
     final observations = StringBuffer();
@@ -309,7 +407,7 @@ class McpServer {
       final answer = decoded['answer'];
       if (answer is String && answer.trim().isNotEmpty) return answer.trim();
       final tool = decoded['tool'];
-      if (tool is! String || !_readToolNames.contains(tool)) {
+      if (tool is! String || !_agentTools.contains(tool)) {
         throw McpToolError('agent 请求了不可用工具：$tool');
       }
       final toolArgs = decoded['args'] is Map<String, Object?>
@@ -543,6 +641,12 @@ class McpServer {
     'ask_diary',
     'agent_ask',
     if (allowWrite) ...<String>{'create_entry', 'append_entry', 'plan_study'},
+    if (allowWeb) ...<String>{'web_search', 'save_material'},
+  };
+
+  Set<String> get _agentTools => <String>{
+    ..._readToolNames,
+    if (allowWeb) ...<String>{'web_search', 'save_material'},
   };
 
   /// tools/list 的描述符（JSON Schema 入参）。
@@ -632,6 +736,37 @@ class McpServer {
             'focus': <String, Object?>{'type': 'string'},
           },
           'required': <String>['start_date'],
+        },
+      },
+    ],
+    if (allowWeb) ...<Map<String, Object?>>[
+      <String, Object?>{
+        'name': 'web_search',
+        'annotations': <String, Object?>{'readOnlyHint': true},
+        'description':
+            '联网搜索（DuckDuckGo，无 Key）：返回标题/直链/摘要最多 8 条。'
+            '需 Agent 设置开启「联网搜索」。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'query': <String, Object?>{'type': 'string'},
+          },
+          'required': <String>['query'],
+        },
+      },
+      <String, Object?>{
+        'name': 'save_material',
+        'annotations': <String, Object?>{'readOnlyHint': false},
+        'description':
+            '把文本存成材料文件（<数据目录>/materials/<时间戳>/），返回 folder '
+            '可直接喂 plan_study。需开启「联网搜索」。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'name': <String, Object?>{'type': 'string'},
+            'text': <String, Object?>{'type': 'string'},
+          },
+          'required': <String>['name', 'text'],
         },
       },
     ],
