@@ -12,50 +12,20 @@ import '../../state/app_state.dart';
 import 'assistant_cards.dart';
 import 'assistant_store.dart';
 
-/// Agent 助手：覆盖式右抽屉（rootOverlay），单对话流 + 工具卡片。
-class AssistantDrawer {
-  AssistantDrawer._();
+/// Agent 助手面板：作为**左栏第二视图**（与日记列表切换），编辑区常驻可写。
+/// 单对话流 + 工具卡片；Esc/关闭按钮切回列表。
+class AssistantPanel extends StatefulWidget {
+  const AssistantPanel({super.key, this.onClose});
 
-  static OverlayEntry? _entry;
-
-  static bool get isOpen => _entry != null;
-
-  static void toggle(BuildContext context) {
-    if (isOpen) {
-      hide();
-    } else {
-      show(context);
-    }
-  }
-
-  static void show(BuildContext context) {
-    if (isOpen) return;
-    final state = AppScope.of(context);
-    final overlay = Overlay.of(context, rootOverlay: true);
-    _entry = OverlayEntry(
-      builder: (_) => _DrawerRoot(state: state, onClose: hide),
-    );
-    overlay.insert(_entry!);
-  }
-
-  static void hide() {
-    _entry?.remove();
-    _entry = null;
-  }
-}
-
-class _DrawerRoot extends StatefulWidget {
-  const _DrawerRoot({required this.state, required this.onClose});
-
-  final AppState state;
-  final VoidCallback onClose;
+  /// 切回「日记列表」视图。
+  final VoidCallback? onClose;
 
   @override
-  State<_DrawerRoot> createState() => _DrawerRootState();
+  State<AssistantPanel> createState() => _AssistantPanelState();
 }
 
-class _DrawerRootState extends State<_DrawerRoot> {
-  late final AssistantStore _store = AssistantStore(widget.state.libraryPath);
+class _AssistantPanelState extends State<AssistantPanel> {
+  AssistantStore? _store;
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
   final FocusNode _escFocus = FocusNode(debugLabel: 'assistant-esc');
@@ -63,19 +33,23 @@ class _DrawerRootState extends State<_DrawerRoot> {
   String _sessionId = '';
   List<AssistantMessage> _messages = <AssistantMessage>[];
   bool _busy = false;
+  AppState? _state;
 
-  AppState get state => widget.state;
+  AppState get state => _state!;
 
   @override
-  void initState() {
-    super.initState();
-    _store.migrateLegacyChat();
-    _sessions = _store.loadSessions();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_state != null) return;
+    _state = AppScope.of(context);
+    _store = AssistantStore(state.libraryPath);
+    _store!.migrateLegacyChat();
+    _sessions = _store!.loadSessions();
     if (_sessions.isEmpty) {
-      _sessions = <AssistantSession>[_store.createSession(title: '助手')];
+      _sessions = <AssistantSession>[_store!.createSession(title: '助手')];
     }
     _sessionId = _sessions.first.id;
-    _messages = _store.loadMessages(_sessionId);
+    _messages = _store!.loadMessages(_sessionId);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _escFocus.requestFocus();
     });
@@ -90,8 +64,8 @@ class _DrawerRootState extends State<_DrawerRoot> {
   }
 
   void _persist() {
-    _store.replaceAll(_sessionId, _messages);
-    _sessions = _store.loadSessions();
+    _store!.replaceAll(_sessionId, _messages);
+    _sessions = _store!.loadSessions();
   }
 
   void _add(AssistantMessage message) {
@@ -118,14 +92,14 @@ class _DrawerRootState extends State<_DrawerRoot> {
   void _switchSession(String id) {
     setState(() {
       _sessionId = id;
-      _messages = _store.loadMessages(id);
+      _messages = _store!.loadMessages(id);
     });
   }
 
   void _newSession() {
-    final session = _store.createSession();
+    final session = _store!.createSession();
     setState(() {
-      _sessions = _store.loadSessions();
+      _sessions = _store!.loadSessions();
       _sessionId = session.id;
       _messages = <AssistantMessage>[];
     });
@@ -226,52 +200,6 @@ class _DrawerRootState extends State<_DrawerRoot> {
     }
   }
 
-  /// slash 命令：/切分 [dir]、/计划 [dir] [N天] [H小时]、/蒸馏、/设置。
-  void _runCommand(String text) {
-    if (text == '/蒸馏') {
-      _onChip('蒸馏');
-      return;
-    }
-    if (text == '/设置') {
-      _onChip('设置');
-      return;
-    }
-    if (text.startsWith('/切分') || text.startsWith('/计划')) {
-      final mode = text.startsWith('/切分') ? 'segment' : 'plan';
-      final rest = text.substring(3).trim();
-      final dirMatch = RegExp(r'^"([^"]+)"|^(\S+)').firstMatch(rest);
-      final dir = dirMatch?.group(1) ?? dirMatch?.group(2);
-      if (dir != null && Directory(dir).existsSync()) {
-        var days = 7;
-        var hours = 2.0;
-        final daysMatch = RegExp(r'(\d+)\s*天').firstMatch(rest);
-        final hoursMatch = RegExp(r'(\d+(?:\.\d+)?)\s*小时').firstMatch(rest);
-        if (daysMatch != null) days = int.tryParse(daysMatch.group(1)!) ?? 7;
-        if (hoursMatch != null) {
-          hours = double.tryParse(hoursMatch.group(1)!) ?? 2;
-        }
-        _add(
-          AssistantMessage(
-            role: 'card',
-            card: <String, Object?>{
-              'type': 'import',
-              'mode': mode,
-              'folder': dir,
-              'days': days,
-              'hours': hours,
-              'start': DateTime.now().toIso8601String(),
-              'status': 'running',
-            },
-          ),
-        );
-      } else {
-        _pickFolderThenCard(mode);
-      }
-      return;
-    }
-    _sendPlain(text);
-  }
-
   Future<void> _pickFolderThenCard(String mode) async {
     final folder = await state.pickDirectory(title: '选择资料文件夹');
     if (folder == null || !mounted) return;
@@ -338,6 +266,52 @@ class _DrawerRootState extends State<_DrawerRoot> {
     }
   }
 
+  /// slash 命令：/切分 [dir]、/计划 [dir] [N天] [H小时]、/蒸馏、/设置。
+  void _runCommand(String text) {
+    if (text == '/蒸馏') {
+      _onChip('蒸馏');
+      return;
+    }
+    if (text == '/设置') {
+      _onChip('设置');
+      return;
+    }
+    if (text.startsWith('/切分') || text.startsWith('/计划')) {
+      final mode = text.startsWith('/切分') ? 'segment' : 'plan';
+      final rest = text.substring(3).trim();
+      final dirMatch = RegExp(r'^"([^"]+)"|^(\S+)').firstMatch(rest);
+      final dir = dirMatch?.group(1) ?? dirMatch?.group(2);
+      if (dir != null && Directory(dir).existsSync()) {
+        var days = 7;
+        var hours = 2.0;
+        final daysMatch = RegExp(r'(\d+)\s*天').firstMatch(rest);
+        final hoursMatch = RegExp(r'(\d+(?:\.\d+)?)\s*小时').firstMatch(rest);
+        if (daysMatch != null) days = int.tryParse(daysMatch.group(1)!) ?? 7;
+        if (hoursMatch != null) {
+          hours = double.tryParse(hoursMatch.group(1)!) ?? 2;
+        }
+        _add(
+          AssistantMessage(
+            role: 'card',
+            card: <String, Object?>{
+              'type': 'import',
+              'mode': mode,
+              'folder': dir,
+              'days': days,
+              'hours': hours,
+              'start': DateTime.now().toIso8601String(),
+              'status': 'running',
+            },
+          ),
+        );
+      } else {
+        _pickFolderThenCard(mode);
+      }
+      return;
+    }
+    _sendPlain(text);
+  }
+
   void _submit() {
     final text = _input.text.trim();
     if (text.isEmpty || _busy) return;
@@ -354,177 +328,159 @@ class _DrawerRootState extends State<_DrawerRoot> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final width = MediaQuery.of(context).size.width;
-    final drawerWidth = width < 500 ? width * 0.92 : 420.0;
     // 监听 AppState：设置卡片/开关等外部变化要驱动卡片重建。
     return ListenableBuilder(
       listenable: state,
-      builder: (context, _) => _buildDrawer(context, theme, drawerWidth),
+      builder: (context, _) => _buildPanel(context, theme),
     );
   }
 
-  Widget _buildDrawer(BuildContext context, ThemeData theme, double drawerWidth) {
+  Widget _buildPanel(BuildContext context, ThemeData theme) {
     return Focus(
       focusNode: _escFocus,
       onKeyEvent: (node, event) {
         if (event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape) {
-          widget.onClose();
+          widget.onClose?.call();
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
-      child: Stack(
+      child: Column(
         children: <Widget>[
-          GestureDetector(
-            onTap: widget.onClose,
-            child: Container(color: Colors.black.withValues(alpha: 0.25)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  Icons.smart_toy_outlined,
+                  size: 18,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: DropdownButton<String>(
+                    isDense: true,
+                    isExpanded: true,
+                    value: _sessionId,
+                    items: <DropdownMenuItem<String>>[
+                      for (final session in _sessions)
+                        DropdownMenuItem<String>(
+                          value: session.id,
+                          child: Text(
+                            session.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) _switchSession(v);
+                    },
+                  ),
+                ),
+                IconButton(
+                  tooltip: '新会话',
+                  icon: const Icon(Icons.add_comment_outlined, size: 18),
+                  onPressed: _newSession,
+                ),
+                if (widget.onClose != null)
+                  IconButton(
+                    tooltip: '回到日记列表（Esc）',
+                    icon: const Icon(Icons.view_list_outlined, size: 18),
+                    onPressed: widget.onClose,
+                  ),
+              ],
+            ),
           ),
-          Positioned(
-            top: 0,
-            bottom: 0,
-            right: 0,
-            width: drawerWidth,
-            child: Material(
-              elevation: 12,
-              color: theme.colorScheme.surface,
-              child: Column(
-                children: <Widget>[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(Icons.smart_toy_outlined,
-                            size: 18, color: theme.colorScheme.primary),
-                        const SizedBox(width: 6),
-                        Text('Agent 助手', style: theme.textTheme.titleSmall),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: DropdownButton<String>(
-                            isDense: true,
-                            isExpanded: true,
-                            value: _sessionId,
-                            items: <DropdownMenuItem<String>>[
-                              for (final session in _sessions)
-                                DropdownMenuItem<String>(
-                                  value: session.id,
-                                  child: Text(
-                                    session.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelSmall,
-                                  ),
-                                ),
-                            ],
-                            onChanged: (v) {
-                              if (v != null) _switchSession(v);
-                            },
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: '新会话',
-                          icon: const Icon(Icons.add_comment_outlined, size: 18),
-                          onPressed: _newSession,
-                        ),
-                        IconButton(
-                          tooltip: '收起（Esc）',
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: widget.onClose,
-                        ),
-                      ],
+          const Divider(height: 1),
+          Expanded(
+            child: _messages.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        '和助手聊聊，或用下面的快捷操作',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.labelSmall,
+                      ),
                     ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: _messages.isEmpty
-                        ? Center(
-                            child: Text(
-                              '和助手聊聊，或用下面的快捷操作',
-                              style: theme.textTheme.labelSmall,
-                            ),
-                          )
-                        : ListView.builder(
-                            controller: _scroll,
-                            padding: const EdgeInsets.all(10),
-                            itemCount: _messages.length,
-                            itemBuilder: (context, index) {
-                              final message = _messages[index];
-                              if (message.role == 'card') {
-                                return AssistantCard(
-                                  state: state,
-                                  message: message,
-                                  onUpdate: (payload) =>
-                                      _updateCard(index, payload),
-                                );
-                              }
-                              final isUser = message.role == 'user';
-                              return Align(
-                                alignment: isUser
-                                    ? Alignment.centerRight
-                                    : Alignment.centerLeft,
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(vertical: 4),
-                                  padding: const EdgeInsets.all(8),
-                                  constraints: BoxConstraints(
-                                    maxWidth: drawerWidth * 0.85,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isUser
-                                        ? theme.colorScheme.primaryContainer
-                                        : theme.colorScheme.surfaceContainerHighest,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: SelectableText(
-                                    message.text.isEmpty ? '…' : message.text,
-                                    style: theme.textTheme.bodySmall,
-                                  ),
-                                ),
-                              );
-                            },
+                  )
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.all(10),
+                    itemCount: _messages.length,
+                    itemBuilder: (context, index) {
+                      final message = _messages[index];
+                      if (message.role == 'card') {
+                        return AssistantCard(
+                          state: state,
+                          message: message,
+                          onUpdate: (payload) => _updateCard(index, payload),
+                        );
+                      }
+                      final isUser = message.role == 'user';
+                      return Align(
+                        alignment: isUser
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(vertical: 4),
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: isUser
+                                ? theme.colorScheme.primaryContainer
+                                : theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                  ),
-                  const Divider(height: 1),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: <Widget>[
-                        for (final label in <String>['切分', '计划', '蒸馏', '搜问', '设置'])
-                          ActionChip(
-                            label: Text(label),
-                            onPressed: _busy ? null : () => _onChip(label),
-                          ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-                    child: Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: TextField(
-                            controller: _input,
-                            minLines: 1,
-                            maxLines: 4,
-                            decoration: const InputDecoration(
-                              isDense: true,
-                              hintText: '聊天 / /问 检索问答',
-                              border: OutlineInputBorder(),
-                            ),
-                            onSubmitted: (_) => _submit(),
+                          child: SelectableText(
+                            message.text.isEmpty ? '…' : message.text,
+                            style: theme.textTheme.bodySmall,
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        IconButton.filled(
-                          onPressed: _busy ? null : _submit,
-                          icon: const Icon(Icons.send, size: 18),
-                        ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
-                ],
-              ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: <Widget>[
+                for (final label in <String>['切分', '计划', '蒸馏', '搜问', '设置'])
+                  ActionChip(
+                    label: Text(label),
+                    onPressed: _busy ? null : () => _onChip(label),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _input,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      hintText: '聊天 / /问 检索问答',
+                      border: OutlineInputBorder(),
+                    ),
+                    onSubmitted: (_) => _submit(),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton.filled(
+                  onPressed: _busy ? null : _submit,
+                  icon: const Icon(Icons.send, size: 18),
+                ),
+              ],
             ),
           ),
         ],

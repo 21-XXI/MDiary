@@ -176,18 +176,20 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // 抽屉开
+    // 左栏切到助手视图（编辑区仍常驻）
     await tester.tap(find.byTooltip('Agent 助手'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('和助手聊聊，或用下面的快捷操作'), findsOneWidget);
     expect(find.text('切分'), findsOneWidget);
+    expect(find.text('新建日记'), findsNothing, reason: '左栏已被助手视图替换');
 
-    // Esc 收
+    // Esc 切回日记列表
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('切分'), findsNothing);
+    expect(find.text('新建日记'), findsWidgets, reason: '列表视图回来了');
 
     state.dispose();
     db.dispose();

@@ -9,7 +9,7 @@ import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/month_calendar.dart';
 import '../ui/widgets.dart';
-import 'assistant/assistant_drawer.dart';
+import 'assistant/assistant_panel.dart';
 import 'entry_editor_page.dart';
 import 'rag_page.dart';
 import 'settings_page.dart';
@@ -28,6 +28,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final FocusNode _searchFocus = FocusNode();
   AppLifecycleListener? _lifecycleListener;
   AppState? _boundState;
+
+  /// 左栏视图：false = 日记列表，true = Agent 助手（编辑区常驻）。
+  bool _showAssistant = false;
 
   @override
   void initState() {
@@ -109,7 +112,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: <Widget>[
                   SizedBox(
                     width: _listPaneWidth(context),
-                    child: _buildListPane(context, state),
+                    child: _showAssistant
+                        ? AssistantPanel(
+                            onClose: () =>
+                                setState(() => _showAssistant = false),
+                          )
+                        : _buildListPane(context, state),
                   ),
                   const VerticalDivider(width: 1),
                   Expanded(child: _buildContentPane(context, state)),
@@ -126,7 +134,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 列表栏宽度：窄窗口下收缩，避免编辑区被挤到不可用（最小 240，最大 360）。
   double _listPaneWidth(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    return (width * 0.26).clamp(240.0, 360.0);
+    // 助手视图稍宽，保证卡片/对话可读；编辑区始终保留。
+    return _showAssistant
+        ? (width * 0.30).clamp(300.0, 420.0)
+        : (width * 0.26).clamp(240.0, 360.0);
   }
 
   /// 全局快捷键。用 Focus.onKeyEvent 显式处理，而不是 CallbackShortcuts：
@@ -211,9 +222,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 icon: const Icon(Icons.auto_awesome_outlined),
               ),
               _HeaderIconButton(
-                tooltip: 'Agent 助手',
-                onPressed: () => AssistantDrawer.toggle(context),
-                icon: const Icon(Icons.smart_toy_outlined),
+                tooltip: _showAssistant ? '回到日记列表' : 'Agent 助手',
+                onPressed: () =>
+                    setState(() => _showAssistant = !_showAssistant),
+                icon: Icon(
+                  _showAssistant
+                      ? Icons.view_list_outlined
+                      : Icons.smart_toy_outlined,
+                ),
               ),
               _HeaderIconButton(
                 tooltip: '设置',
