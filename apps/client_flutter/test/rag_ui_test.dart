@@ -172,30 +172,26 @@ void main() {
     await seed();
     await tester.pumpWidget(MDiaryApp(state: state));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('更多'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('蒸馏（skill）'));
-    await tester.pumpAndSettle();
+    // v2.9.0：蒸馏收进 Agent 助手右抽屉（单对话流 + 卡片）。
+    await tester.tap(find.byTooltip('Agent 助手'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('蒸馏'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('启用蒸馏'), findsOneWidget);
     await tester.tap(find.text('启用蒸馏'));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
-    await tester.tap(find.widgetWithText(FilledButton, '立即蒸馏'));
-    await tester.pumpAndSettle();
-    expect(find.text('预览 skill'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, '保存为新 skill'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('SKILL.md'), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byType(ListView),
-        matching: find.byType(ListTile),
-      ),
-      findsWidgets,
-      reason: '生成后应出现在列表里',
-    );
+    await tester.tap(find.widgetWithText(FilledButton, '生成预览'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text('确认保存'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '确认保存'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('已保存新 skill'), findsOneWidget);
   }, skip: skip);
 
   testWidgets('日报页：补全后能看到日报并渲染内容', (tester) async {

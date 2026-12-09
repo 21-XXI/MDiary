@@ -9,12 +9,9 @@ import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/month_calendar.dart';
 import '../ui/widgets.dart';
+import 'assistant/assistant_drawer.dart';
 import 'entry_editor_page.dart';
 import 'rag_page.dart';
-import 'agent_page.dart';
-import 'memory_page.dart';
-import 'segment_page.dart';
-import 'skill_page.dart';
 import 'settings_page.dart';
 import 'star_map/star_map_page.dart';
 import 'trash_page.dart';
@@ -214,9 +211,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 icon: const Icon(Icons.auto_awesome_outlined),
               ),
               _HeaderIconButton(
-                tooltip: '记忆对话',
-                onPressed: () => _openPage(const MemoryPage()),
-                icon: const Icon(Icons.forum_outlined),
+                tooltip: 'Agent 助手',
+                onPressed: () => AssistantDrawer.toggle(context),
+                icon: const Icon(Icons.smart_toy_outlined),
               ),
               _HeaderIconButton(
                 tooltip: '设置',
@@ -228,44 +225,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 icon: const Icon(Icons.more_vert),
                 onSelected: (value) {
                   switch (value) {
-                    case 'segment':
-                      _openPage(const SegmentPage());
-                    case 'skill':
-                      _openPage(const SkillPage());
-                    case 'agent':
-                      _openPage(const AgentPage());
                     case 'trash':
                       _openPage(const TrashPage());
                   }
                 },
                 itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
-                  const PopupMenuItem<String>(
-                    value: 'segment',
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.call_split, size: 18),
-                      title: Text('分词导入'),
-                    ),
-                  ),
-                  const PopupMenuItem<String>(
-                    value: 'skill',
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.auto_fix_high, size: 18),
-                      title: Text('蒸馏（skill）'),
-                    ),
-                  ),
-                  const PopupMenuItem<String>(
-                    value: 'agent',
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: EdgeInsets.zero,
-                      leading: Icon(Icons.smart_toy_outlined, size: 18),
-                      title: Text('Agent 设置'),
-                    ),
-                  ),
                   PopupMenuItem<String>(
                     value: 'trash',
                     child: ListTile(
