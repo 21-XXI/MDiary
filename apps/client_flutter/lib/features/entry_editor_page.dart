@@ -2,10 +2,12 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/formatters.dart';
 import '../core/theme.dart';
 import '../data/models.dart';
+import '../data/note_links.dart';
 import '../state/app_state.dart';
 import '../modules/block_edit.dart';
 import '../ui/markdown_view.dart';
@@ -41,6 +43,10 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   final ScrollController _gutterScroll = ScrollController();
 
   EditorMode _mode = EditorMode.edit;
+
+  /// 三栏开关（窄窗自动退化标签页，不受这两个开关影响）。
+  bool _showNotes = true;
+  bool _showAttachments = true;
   List<Attachment> _attachments = const <Attachment>[];
   bool _busy = false;
 
@@ -220,6 +226,24 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   }
 
   void _onOpenReference(String reference) {
+    // 三级架构内链：子 md 在应用内打开编辑，不丢给系统编辑器。
+    final sha = shaFromAssetsRef(reference);
+    if (sha != null) {
+      final note = noteBySha(_attachments, sha);
+      if (note != null && isNoteAttachment(note)) {
+        _showNoteDialog(existing: note);
+        return;
+      }
+    }
+    if (reference.toLowerCase().endsWith('.md') &&
+        !reference.startsWith('http')) {
+      final slug = noteSlug(p.basename(reference));
+      final note = noteBySlug(_attachments, slug);
+      if (note != null) {
+        _showNoteDialog(existing: note);
+        return;
+      }
+    }
     final local = _resolveReference(reference);
     if (local != null) {
       _state.openInSystem(local);
@@ -238,13 +262,190 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       children: <Widget>[
         _buildToolbar(context),
         const Divider(height: 1),
-        Expanded(child: _buildBody(context)),
-        if (_attachments.isNotEmpty) ...<Widget>[
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // 三栏：主 md 导览 | 子笔记 | 附件参考；窄窗退化标签页。
+              if (constraints.maxWidth < 900) {
+                return DefaultTabController(
+                  length: 3,
+                  child: Column(
+                    children: <Widget>[
+                      const TabBar(
+                        tabs: <Widget>[
+                          Tab(text: '导览'),
+                          Tab(text: '子笔记'),
+                          Tab(text: '附件'),
+                        ],
+                      ),
+                      Expanded(
+                        child: TabBarView(
+                          children: <Widget>[
+                            _buildBody(context),
+                            _notesPanel(context),
+                            _attachmentsPanel(context),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              return Row(
+                children: <Widget>[
+                  Expanded(child: _buildBody(context)),
+                  if (_showNotes) ...<Widget>[
+                    const VerticalDivider(width: 1),
+                    SizedBox(width: 260, child: _notesPanel(context)),
+                  ],
+                  if (_showAttachments) ...<Widget>[
+                    const VerticalDivider(width: 1),
+                    SizedBox(width: 240, child: _attachmentsPanel(context)),
+                  ],
+                ],
+              );
+            },
+          ),
+        ),
+        if (_attachments.isNotEmpty && !_showAttachments) ...<Widget>[
           const Divider(height: 1),
           _buildAttachmentStrip(context),
         ],
         const Divider(height: 1),
         _buildFooter(context, scheme),
+      ],
+    );
+  }
+
+  /// 中栏：子 md 笔记列表（三级架构第二级）。
+  Widget _notesPanel(BuildContext context) {
+    final theme = Theme.of(context);
+    final notes = <Attachment>[
+      for (final attachment in _attachments)
+        if (isNoteAttachment(attachment)) attachment,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
+          child: Row(
+            children: <Widget>[
+              Text('子笔记 ${notes.length}', style: theme.textTheme.titleSmall),
+              const Spacer(),
+              IconButton(
+                tooltip: '新建子笔记',
+                icon: const Icon(Icons.note_add_outlined, size: 18),
+                onPressed: _busy ? null : () => _showNoteDialog(),
+              ),
+              IconButton(
+                tooltip: '收起',
+                icon: const Icon(Icons.chevron_right, size: 18),
+                onPressed: () => setState(() => _showNotes = false),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: notes.isEmpty
+              ? Center(
+                  child: Text(
+                    '还没有子笔记\n学习完成后在这里写笔记',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.labelSmall,
+                  ),
+                )
+              : ListView(
+                  children: <Widget>[
+                    for (final note in notes)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.description_outlined, size: 18),
+                        title: Text(
+                          note.filename,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          noteSlug(note.filename),
+                          style: theme.textTheme.labelSmall,
+                        ),
+                        onTap: () => _showNoteDialog(existing: note),
+                      ),
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  /// 右栏：参考资料附件（三级架构第三级）。
+  Widget _attachmentsPanel(BuildContext context) {
+    final theme = Theme.of(context);
+    final refs = <Attachment>[
+      for (final attachment in _attachments)
+        if (!isNoteAttachment(attachment)) attachment,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
+          child: Row(
+            children: <Widget>[
+              Text('参考附件 ${refs.length}', style: theme.textTheme.titleSmall),
+              const Spacer(),
+              IconButton(
+                tooltip: '插入附件',
+                icon: const Icon(Icons.attach_file, size: 18),
+                onPressed: _busy ? null : _insertAttachment,
+              ),
+              IconButton(
+                tooltip: '收起',
+                icon: const Icon(Icons.chevron_right, size: 18),
+                onPressed: () => setState(() => _showAttachments = false),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: refs.isEmpty
+              ? Center(
+                  child: Text(
+                    '还没有参考附件',
+                    style: theme.textTheme.labelSmall,
+                  ),
+                )
+              : ListView(
+                  children: <Widget>[
+                    for (final attachment in refs)
+                      ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.insert_drive_file_outlined,
+                            size: 18),
+                        title: Text(
+                          attachment.filename,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${(attachment.sizeBytes / 1024).toStringAsFixed(0)} KB',
+                          style: theme.textTheme.labelSmall,
+                        ),
+                        onTap: () => _openAttachment(
+                          attachment,
+                          _resolveReference(attachment.relativeRef),
+                        ),
+                        trailing: IconButton(
+                          tooltip: '移除',
+                          icon: const Icon(Icons.delete_outline, size: 16),
+                          onPressed: () =>
+                              _confirmRemoveAttachment(attachment),
+                        ),
+                      ),
+                  ],
+                ),
+        ),
       ],
     );
   }
@@ -417,6 +618,27 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                       tooltip: '任务进度（勾选 checkbox）',
                       onPressed: _showTasks,
                       icon: const Icon(Icons.checklist_outlined),
+                    ),
+                    IconButton(
+                      tooltip: _showNotes ? '收起子笔记栏' : '展开子笔记栏',
+                      onPressed: () => setState(() => _showNotes = !_showNotes),
+                      icon: Icon(
+                        _showNotes
+                            ? Icons.view_sidebar_outlined
+                            : Icons.view_sidebar,
+                        size: 20,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: _showAttachments ? '收起附件栏' : '展开附件栏',
+                      onPressed: () =>
+                          setState(() => _showAttachments = !_showAttachments),
+                      icon: Icon(
+                        _showAttachments
+                            ? Icons.folder_outlined
+                            : Icons.folder_open,
+                        size: 20,
+                      ),
                     ),
                     IconButton(
                       tooltip: '符号与公式',
