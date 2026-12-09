@@ -27,6 +27,7 @@ import '../rag/report_job.dart';
 import '../rag/semantic_indexer.dart';
 import '../rag/soul_job.dart';
 import '../rag/skill_job.dart';
+import '../rag/study_planner.dart';
 import '../rag/summarizer.dart';
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
@@ -117,6 +118,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
     AgentConfigStore? agentConfigStore,
     this.memoryCompleterOverride,
     this.segmentCompleterOverride,
+    this.planCompleterOverride,
   }) : _filePicker = filePicker ?? _defaultFilePicker,
        _directoryPicker = directoryPicker ?? _defaultDirectoryPicker,
        _clipboardImageReader = clipboardImageReader ?? ClipboardImage.read,
@@ -142,6 +144,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
       skillDistillerOverride: skillDistillerOverride,
       memoryCompleterOverride: memoryCompleterOverride,
       segmentCompleterOverride: segmentCompleterOverride,
+      planCompleterOverride: planCompleterOverride,
       agentConfigStore: agentConfigStore,
     );
     // 子控制器的变化仍要驱动页面（页面经 AppScope 监听 AppState）。
@@ -184,6 +187,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   /// 测试用：替代分词模型的调用。
   final Future<String> Function(String prompt)? segmentCompleterOverride;
+  final Future<String> Function(String prompt)? planCompleterOverride;
 
   void _invalidateRag() => ragController.invalidate();
 
@@ -278,6 +282,12 @@ class AppState extends ChangeNotifier implements LibraryHost {
       ragController.regenerateSoul(force: force);
   Future<SegmentPlan> planSegmentation(String directory) =>
       ragController.planSegmentation(directory);
+  Future<SegmentPlan> planStudy(String directory, StudyPlanParams params) =>
+      ragController.planStudy(directory, params);
+  Future<int> importPlanDays(
+    List<SegmentDay> days, {
+    required String sourceDirectory,
+  }) => ragController.importPlanDays(days, sourceDirectory: sourceDirectory);
 
   // ───────────────────────────── 委托：库管理 ─────────────────────────────
 

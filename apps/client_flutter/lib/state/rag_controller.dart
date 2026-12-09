@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,7 @@ import '../rag/report_job.dart';
 import '../rag/semantic_indexer.dart';
 import '../rag/skill_job.dart';
 import '../rag/soul_job.dart';
+import '../rag/study_planner.dart';
 import 'model_settings.dart';
 
 /// RAG / agent / 记忆 / 蒸馏：独立 ChangeNotifier（AppState 委托 + 转发 notify）。
@@ -41,6 +43,7 @@ class RagController extends ChangeNotifier {
     this.skillDistillerOverride,
     this.memoryCompleterOverride,
     this.segmentCompleterOverride,
+    this.planCompleterOverride,
     AgentConfigStore? agentConfigStore,
   }) : _agentConfigStore = agentConfigStore ?? AgentConfigStore() {
     _agentConfig = _agentConfigStore.load();
@@ -53,6 +56,7 @@ class RagController extends ChangeNotifier {
   final SkillDistiller? skillDistillerOverride;
   final Future<String> Function(String prompt)? memoryCompleterOverride;
   final Future<String> Function(String prompt)? segmentCompleterOverride;
+  final Future<String> Function(String prompt)? planCompleterOverride;
 
   String _libraryRoot;
   EntryRepository _entries;
@@ -290,6 +294,77 @@ class RagController extends ChangeNotifier {
   void clearMemoryChat() {
     MemoryChatStore(memoryChatPath).clear();
     notifyListeners();
+  }
+
+  // ───────────────────────────── 学习计划 ─────────────────────────────
+
+  /// 学习资料 → 按日期的学习计划（plan 角色模型）。
+  Future<SegmentPlan> planStudy(
+    String directory,
+    StudyPlanParams params,
+  ) => StudyPlanner(
+    complete:
+        planCompleterOverride ??
+        ((prompt) => models.completeForRole(ModelRole.plan, prompt)),
+  ).plan(directory: directory, params: params);
+
+  /// 把（勾选/编辑后的）计划天导入**当前库**：条目+标签+附件+notes。
+  Future<int> importPlanDays(
+    List<SegmentDay> days, {
+    required String sourceDirectory,
+  }) async {
+    var imported = 0;
+    for (final day in days) {
+      final entry = _entries.create(
+        deviceId: 'plan',
+        date: day.date,
+        title: day.title,
+        body: day.body,
+      );
+      _tags.setTags(entry.id, day.tags);
+      var body = day.body;
+      for (final name in day.attachments) {
+        final source = _findInFolder(sourceDirectory, name);
+        if (source == null) continue;
+        final blob = await _store.storeFile(source.path);
+        _attachments.insert(
+          entryId: entry.id,
+          sha256: blob.sha256,
+          filename: name,
+          mime: mimeForFilename(name),
+          sizeBytes: blob.sizeBytes,
+        );
+        body = '${body.trimRight()}\n\n![$name](assets/${blob.sha256}${blob.ext})';
+      }
+      for (final note in day.notes) {
+        final blob = await _store.storeBytes(
+          Uint8List.fromList(utf8.encode(note.body)),
+          note.filename,
+        );
+        _attachments.insert(
+          entryId: entry.id,
+          sha256: blob.sha256,
+          filename: note.filename,
+          mime: 'text/x-mdiary-note',
+          sizeBytes: blob.sizeBytes,
+        );
+        body =
+            '${body.trimRight()}\n- [${note.filename}](assets/${blob.sha256}.md)';
+      }
+      if (body != day.body) _entries.saveContent(entry.id, body: body);
+      imported++;
+    }
+    notifyListeners();
+    return imported;
+  }
+
+  static File? _findInFolder(String folder, String name) {
+    final root = Directory(folder);
+    if (!root.existsSync()) return null;
+    for (final entity in root.listSync(recursive: true, followLinks: false)) {
+      if (entity is File && p.basename(entity.path) == name) return entity;
+    }
+    return null;
   }
 
   // ───────────────────────────── 分词计划 ─────────────────────────────

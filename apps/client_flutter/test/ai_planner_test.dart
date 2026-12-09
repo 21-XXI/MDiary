@@ -11,7 +11,10 @@ import 'package:mdiary/data/attachment_repository.dart';
 import 'package:mdiary/data/attachment_store.dart';
 import 'package:mdiary/data/database.dart';
 import 'package:mdiary/data/entry_repository.dart';
+import 'package:mdiary/data/markdown_io.dart';
+import 'package:mdiary/data/meta_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
+import 'package:mdiary/state/app_state.dart';
 import 'package:mdiary/rag/diary_segmenter.dart';
 import 'package:mdiary/rag/material_reader.dart';
 import 'package:mdiary/rag/mcp_server.dart';
@@ -165,6 +168,68 @@ void main() {
     expect(registry.profileFor(ModelRole.plan)?.id, 'seg');
     expect(registry.profileFor(ModelRole.memory), isNull);
   });
+
+  test('planStudy + importPlanDays：编辑后导入当前库', () async {
+    final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
+    final entries = EntryRepository(db);
+    final attachments = AttachmentRepository(db);
+    final tags = TagRepository(db);
+    final store = AttachmentStore(
+      Directory(p.join(sandbox.path, 'attachments')),
+      blobs: attachments,
+    );
+    File(p.join(sandbox.path, 'a.md')).writeAsStringSync('材料 A');
+    final state = AppState(
+      db: db,
+      entryRepo: entries,
+      attachmentRepo: attachments,
+      metaRepo: MetaRepository(db),
+      tagRepository: tags,
+      store: store,
+      markdownIo: MarkdownIo(
+        entries: entries,
+        attachments: attachments,
+        store: store,
+      ),
+      filePicker: () async => null,
+      directoryPicker: (title) async => null,
+      dataRootPath: sandbox.path,
+      planCompleterOverride: (prompt) async => jsonEncode(<String, Object?>{
+        'days': <Object?>[
+          <String, Object?>{
+            'date': '2026-12-09',
+            'title': 'D1',
+            'body': '## 任务\n- [ ] 读 a.md',
+            'tags': <String>['学习计划'],
+            'attachments': <String>['a.md'],
+          },
+        ],
+      }),
+    );
+    await state.bootstrap();
+    final plan = await state.planStudy(
+      sandbox.path,
+      StudyPlanParams(startDate: DateTime(2026, 12, 9), days: 1),
+    );
+    expect(plan.days.length, 1);
+    final edited = SegmentDay(
+      date: plan.days.first.date,
+      title: 'D1 · 改过的标题',
+      body: plan.days.first.body,
+      tags: plan.days.first.tags,
+      attachments: plan.days.first.attachments,
+    );
+    final imported = await state.importPlanDays(
+      <SegmentDay>[edited],
+      sourceDirectory: sandbox.path,
+    );
+    expect(imported, 1);
+    final created = entries.query();
+    expect(created.single.title, 'D1 · 改过的标题');
+    expect(attachments.listByEntry(created.single.id).length, 1);
+    state.dispose();
+    db.dispose();
+  }, skip: skip);
 
   test('MCP plan_study：门禁 + 导入当前库（fake 模型）', () async {
     final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
