@@ -185,13 +185,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // 左栏切到助手视图（编辑区仍常驻）
-    await tester.tap(find.byTooltip('Agent 助手'));
+    // Agent 是右侧独立栏：展开后左栏列表仍常驻，编辑区让出一部分宽度
+    await tester.tap(find.byTooltip('展开 Agent 栏'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('和助手聊聊，或用下面的快捷操作'), findsOneWidget);
     expect(find.text('切分'), findsOneWidget);
-    expect(find.text('新建日记'), findsNothing, reason: '左栏已被助手视图替换');
+    expect(find.text('新建日记'), findsWidgets, reason: '左栏列表常驻，不再被助手顶替');
 
     // 角色按钮：默认最新 skill（没有 skill 时显示默认预设），可切到纯对话
     final personaButton = find.ancestor(
@@ -210,12 +210,12 @@ void main() {
     expect(state.memoryUsesSkill, isFalse);
     expect(find.text('角色：纯对话（不用 skill）'), findsOneWidget);
 
-    // Esc 切回日记列表
+    // Esc 收起助手栏（日记列表本来就在）
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('切分'), findsNothing);
-    expect(find.text('新建日记'), findsWidgets, reason: '列表视图回来了');
+    expect(find.text('新建日记'), findsWidgets, reason: '列表视图还在');
 
     state.dispose();
     db.dispose();

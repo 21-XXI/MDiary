@@ -172,8 +172,8 @@ void main() {
     await seed();
     await tester.pumpWidget(MDiaryApp(state: state));
     await tester.pumpAndSettle();
-    // v2.9.0：蒸馏收进 Agent 助手右抽屉（单对话流 + 卡片）。
-    await tester.tap(find.byTooltip('Agent 助手'));
+    // v2.9.0：蒸馏收进 Agent 助手栏（单对话流 + 卡片）；现在是右侧独立栏。
+    await tester.tap(find.byTooltip('展开 Agent 栏'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('蒸馏'));

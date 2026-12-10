@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../ui/month_calendar.dart';
 import '../ui/widgets.dart';
 import 'assistant/assistant_panel.dart';
 import 'entry_editor_page.dart';
+import 'level_tree.dart';
 import 'rag_page.dart';
 import 'settings_page.dart';
 import 'star_map/star_map_page.dart';
@@ -29,8 +31,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   AppLifecycleListener? _lifecycleListener;
   AppState? _boundState;
 
-  /// 左栏视图：false = 日记列表，true = Agent 助手（编辑区常驻）。
+  /// Agent 助手从右侧独立一栏展开（可折叠），不再顶替左栏列表。
   bool _showAssistant = false;
+
+  /// 左下三级导航是否展开。
+  bool _showLevelTree = true;
+
+  /// 当前在编辑区里就地打开的子笔记（null = 主笔记），随选中日记重置。
+  String? _activeChildId;
+  String? _activeChildEntryId;
 
   @override
   void initState() {
@@ -100,6 +109,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (state.loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+    // 换日记时把「就地打开的子笔记」收回主笔记（切走再切回来不记忆，避免误编辑）。
+    final selectedId = state.selected?.id;
+    if (selectedId != _activeChildEntryId) {
+      _activeChildEntryId = selectedId;
+      _activeChildId = null;
+    }
     return Scaffold(
       body: Focus(
         autofocus: true,
@@ -112,15 +127,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: <Widget>[
                   SizedBox(
                     width: _listPaneWidth(context),
-                    child: _showAssistant
-                        ? AssistantPanel(
-                            onClose: () =>
-                                setState(() => _showAssistant = false),
-                          )
-                        : _buildListPane(context, state),
+                    child: _buildListPane(context, state),
                   ),
                   const VerticalDivider(width: 1),
                   Expanded(child: _buildContentPane(context, state)),
+                  // Agent 是右侧独立一栏（可折叠），不再顶替左栏列表。
+                  if (_showAssistant) ...<Widget>[
+                    const VerticalDivider(width: 1),
+                    SizedBox(
+                      width: _assistantPaneWidth(context),
+                      child: AssistantPanel(
+                        onClose: () => setState(() => _showAssistant = false),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -134,10 +154,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 列表栏宽度：窄窗口下收缩，避免编辑区被挤到不可用（最小 240，最大 360）。
   double _listPaneWidth(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
-    // 助手视图稍宽，保证卡片/对话可读；编辑区始终保留。
-    return _showAssistant
-        ? (width * 0.30).clamp(300.0, 420.0)
-        : (width * 0.26).clamp(240.0, 360.0);
+    return (width * 0.24).clamp(230.0, 340.0);
+  }
+
+  /// Agent 栏宽度：独立侧栏，窄窗也留出可读宽度但不挤死编辑区。
+  double _assistantPaneWidth(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    return (width * 0.24).clamp(260.0, 380.0);
+  }
+
+  /// 左下三级导航的高度上限：屏幕高时最多占 290，避免压掉条目列表。
+  /// 实际高度由 Flex 分配（列表 3 : 三级 2），矮窗口下自动收缩不溢出。
+  double _levelTreeMaxHeight(BuildContext context) {
+    final height = MediaQuery.sizeOf(context).height;
+    return (height * 0.32).clamp(140.0, 290.0);
   }
 
   /// 全局快捷键。用 Focus.onKeyEvent 显式处理，而不是 CallbackShortcuts：
@@ -186,7 +216,34 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           onMonthChanged: state.showMonth,
         ),
         const Divider(height: 1),
-        Expanded(child: _buildEntryList(context, state)),
+        Expanded(flex: _showLevelTree ? 3 : 1, child: _buildEntryList(context, state)),
+        // 下半部分：主笔记 / 子笔记 / 附件 三级竖向排列。
+        if (_showLevelTree) ...<Widget>[
+          const Divider(height: 1),
+          Flexible(
+            flex: 2,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: _levelTreeMaxHeight(context),
+              ),
+              child: LevelTree(
+                state: state,
+                activeChildId: _activeChildId,
+                onSelect: (id) => setState(() => _activeChildId = id),
+                onCollapse: () => setState(() => _showLevelTree = false),
+              ),
+            ),
+          ),
+        ] else ...<Widget>[
+          const Divider(height: 1),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.account_tree_outlined, size: 16),
+            title: const Text('三级导航已收起'),
+            trailing: const Icon(Icons.expand_less, size: 18),
+            onTap: () => setState(() => _showLevelTree = true),
+          ),
+        ],
       ],
     );
   }
@@ -222,12 +279,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 icon: const Icon(Icons.auto_awesome_outlined),
               ),
               _HeaderIconButton(
-                tooltip: _showAssistant ? '回到日记列表' : 'Agent 助手',
+                tooltip: _showAssistant ? '收起 Agent 栏' : '展开 Agent 栏',
                 onPressed: () =>
                     setState(() => _showAssistant = !_showAssistant),
                 icon: Icon(
                   _showAssistant
-                      ? Icons.view_list_outlined
+                      ? Icons.smart_toy
                       : Icons.smart_toy_outlined,
                 ),
               ),
@@ -476,6 +533,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       key: ValueKey<String>(selected.id),
       state: state,
       entry: selected,
+      activeChildId: _activeChildId,
+      onSelectLevel: (id) {
+        if (!mounted) return;
+        // 切层前把主笔记没落库的正文冲掉，否则子笔记保存时重写的链接会被旧草稿盖回。
+        if (id != null) unawaited(state.flushNow());
+        setState(() => _activeChildId = id);
+      },
     );
   }
 
@@ -642,7 +706,7 @@ class _StatusBar extends StatelessWidget {
           ),
           const SizedBox(width: 14),
           Text(
-            'v2.10.3',
+            'v2.10.4',
             style: theme.textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),

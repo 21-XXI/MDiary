@@ -14,7 +14,6 @@ import 'package:mdiary/data/markdown_io.dart';
 import 'package:mdiary/data/meta_repository.dart';
 import 'package:mdiary/data/models.dart';
 import 'package:mdiary/data/note_links.dart';
-import 'package:mdiary/features/child_note_page.dart';
 import 'package:mdiary/features/entry_editor_page.dart';
 import 'package:mdiary/state/app_scope.dart';
 import 'package:mdiary/state/app_state.dart';
@@ -22,9 +21,10 @@ import 'package:mdiary/ui/markdown_extras.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart';
 
-/// E3a：子笔记 slug / 内链解析 / 应用内 md 导航 / 三栏窄窗退化。
+/// E3a：子笔记 slug / 内链解析 / 应用内 md 导航（就地显示，不开新页面）。
 void main() {
   final dll = _locateSqlite3();
+  final skip = dll == null;
   if (dll != null) {
     open.overrideFor(OperatingSystem.windows, () => DynamicLibrary.open(dll));
   }
@@ -60,8 +60,9 @@ void main() {
 
   // 三栏/应用内导航的 widget 验证放在 E4 构建后人工验收（dialog 光标闪烁使
   // pumpAndSettle 不收敛，自动化成本高于收益）；此处保留纯函数回归。
-  testWidgets('预览点子 md 链接应用内打开子笔记编辑器', (tester) async {
-    final sandbox = Directory.systemTemp.createTempSync('mdiary_e3_');
+
+  testWidgets('点子笔记链接：就地交给主笔记区显示，不新开页面', (tester) async {
+    final sandbox = Directory.systemTemp.createTempSync('mdiary_e3a_');
     final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
     final entries = EntryRepository(db);
     final attachments = AttachmentRepository(db);
@@ -86,42 +87,59 @@ void main() {
     );
     await state.bootstrap();
     final entry = entries.create(deviceId: 'd', title: '导览');
-    final note = await state.saveMarkdownNote(
-      entry,
-      filename: '学习笔记.md',
-      text: '# 笔记\n内容',
-    );
-    state.draftChanged(
-      body: '导览正文\n- [学习笔记.md](assets/${note.sha256}.md)\n',
-      immediate: true,
-    );
-    await state.flushNow();
+    // 真 IO 走 runAsync：testWidgets 的假时钟不会推进 Future.delayed。
+    final note = (await tester.runAsync(
+      () => state.saveMarkdownNote(
+        entry,
+        filename: '学习笔记.md',
+        text: '# 笔记\n内容',
+      ),
+    ))!;
 
+    String? picked;
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: AppScope(
           state: state,
-          child: EntryEditorPage(state: state, entry: entry),
+          child: Scaffold(
+            body: EntryEditorPage(
+              state: state,
+              entry: entry,
+              onSelectLevel: (id) => picked = id,
+            ),
+          ),
         ),
       ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('预览'));
+    await tester.enterText(
+      find.byKey(const Key('editor-body')),
+      '导览正文\n- [学习笔记.md](assets/${note.sha256}.md)\n',
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    if (find.text('学习笔记.md').evaluate().isEmpty) {
+      await tester.tap(find.text('预览'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.tap(find.text('学习笔记.md').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('学习笔记.md'));
-    // 子笔记 dialog 里有焦点光标闪烁，pumpAndSettle 不收敛：用固定时长 pump。
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byType(ChildNotePage), findsOneWidget);
+
+    expect(picked, note.id, reason: '链接点击应把子笔记 id 交回上层就地显示');
 
     state.dispose();
     db.dispose();
     sandbox.deleteSync(recursive: true);
-  }, skip: true);
+  }, skip: skip);
 
-  testWidgets('窄窗三栏退化标签页', (tester) async {
+  testWidgets('编辑区不再有子笔记/附件分栏，窄窗也不退化标签页', (tester) async {
     final sandbox = Directory.systemTemp.createTempSync('mdiary_e3b_');
     final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
     final entries = EntryRepository(db);
@@ -147,14 +165,16 @@ void main() {
     );
     await state.bootstrap();
     final entry = entries.create(deviceId: 'd', title: '导览');
+    tester.view.physicalSize = const Size(700, 600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(
       MaterialApp(
         home: AppScope(
           state: state,
-          child: SizedBox(
-            width: 700,
-            height: 600,
-            child: EntryEditorPage(state: state, entry: entry),
+          child: Scaffold(
+            body: EntryEditorPage(state: state, entry: entry),
           ),
         ),
       ),
@@ -162,12 +182,12 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('导览'), findsWidgets);
-    expect(find.text('子笔记'), findsOneWidget);
-    expect(find.text('附件'), findsOneWidget);
+    expect(find.text('子笔记'), findsNothing);
+    expect(find.text('附件'), findsNothing);
     state.dispose();
     db.dispose();
     sandbox.deleteSync(recursive: true);
-  }, skip: true);
+  }, skip: skip);
 }
 
 String? _locateSqlite3() {

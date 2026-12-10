@@ -56,7 +56,7 @@
 |---|---|
 | `_archive/acceptance-v1.1.md` / `_archive/acceptance-v2.0.md` | 历史版本手工验收清单（已归档） |
 | `manual-test-v2.8.md` | v2.8 手工测试清单（**当前回归基线**） |
-| `acceptance-v2.10.3.md` | v2.10.3 人工验收清单：A 组 harness / A2 组对话角色 / B 组找资料 / C 组模型层 / D 组 MCP+headless / E 组回归 |
+| `acceptance-v2.10.3.md` | v2.10.3 人工验收清单：A 组 harness / A2 组对话角色 / B 组找资料 / C 组模型层 / D 组 MCP+headless / E 组回归（UI 结构按 2.10.4 看 `release-notes-v2.10.4.md`） |
 | `_archive/delivery-v1.0.md` | v1.0 交付记录（已归档） |
 | `release-notes-v1.0 … v2.8.2.md`（16 份） | 逐版发布说明：改动 / 验证数据 / 已知限制。**查「某功能哪版做的、当时怎么验证的」首选这里** |
 | `reviews/` | 每个功能/发布提交的审查留档（范围/改动/问题/风险/验证/回滚） |
@@ -82,12 +82,14 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 
 ## 6. 当前状态与开发方向（2026-11-30 评估）
 
-**状态**：v2.10.3 已出包（2026-12-10，工程收尾：工具目录同源 + `web_fetch` + MCP 去 `app_*` 死分支
+**状态**：v2.10.4 已出包（2026-12-10，主界面重排：左栏下部三级导航「主笔记 1 / 子笔记 2 / 附件 3」竖排
++ Agent 助手改右侧独立可折叠栏 + 子笔记就地编辑、`ChildNotePage` 删除；426 tests）。
+v2.10.3：工程收尾（工具目录同源 + `web_fetch` + MCP 去 `app_*` 死分支
 + 统计轮转 + 摘要按角色隔离）。v2.10.2：对话角色开关（skill / 纯对话）+ `/问` 轨迹可见。
 v2.10.1：修多词中文搜索串味 + 正文门槛 + web_probe。v2.10.0 内容：助手 harness（工具注册表 / 权限域 / 预算取消追踪 /
 目录授权 / 软件命令 / headless）+ 找资料闭环（Bing RSS → 抓正文 → 预览写入 → 排计划）
-+ 模型统一运行时（降级链 / 探测 / 统计 / 健康度 / 向量闭环）。**C:\MDiary 覆盖安装 v2.10.3**，
-GUI 冒烟因会话环境限制未跑，按 `acceptance-v2.10.3.md` 人工过一遍。
++ 模型统一运行时（降级链 / 探测 / 统计 / 健康度 / 向量闭环）。**C:\MDiary 覆盖安装 v2.10.4**，
+按 `acceptance-v2.10.3.md` 人工过一遍（UI 结构以 2.10.4 为准，见 `release-notes-v2.10.4.md`）。
 v2.9.0 已出包并覆盖安装 C:\MDiary（2026-12-09）：学习计划 diary-planner skill +
 MD 引擎扩展（三级架构三栏 UI / `mdiary-*` 交互模块 / wiki 互链嵌入反链 / 500MB 可配流式入库）
 + Agent 助手右抽屉（单对话流+工具卡片+多会话+slash 命令，旧导航四路由删除）。

@@ -13,6 +13,7 @@ import 'package:mdiary/data/database.dart';
 import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/markdown_io.dart';
 import 'package:mdiary/data/meta_repository.dart';
+import 'package:mdiary/features/level_tree.dart';
 import 'package:mdiary/state/app_state.dart';
 import 'package:sqlite3/open.dart';
 
@@ -151,6 +152,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: '$mode 下超长内容不应溢出');
     }
+  }, skip: skip);
+
+  testWidgets('左栏下部三级导航：1/2/3 竖排且有可用高度，Agent 在右栏', (tester) async {
+    await pumpAt(tester, const Size(1280, 820));
+    await tester.tap(find.widgetWithText(FilledButton, '新建日记').first);
+    await tester.pumpAndSettle();
+
+    final entry = state.selected!;
+    // 建一篇子笔记（真 IO 走 runAsync）
+    await tester.runAsync(
+      () => state.saveMarkdownNote(
+        entry,
+        filename: '学习笔记.md',
+        text: '# 笔记\n',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 三级：主笔记行 + 子笔记段 + 附件段
+    expect(find.text('三级导航'), findsOneWidget);
+    expect(find.text('子笔记 1'), findsOneWidget);
+    expect(find.text('附件 0'), findsOneWidget);
+    expect(find.text('学习笔记'), findsOneWidget);
+
+    // 导航块要有可用高度（不能只剩一个标题条）
+    final tree = find.byType(LevelTree);
+    expect(tree, findsOneWidget);
+    expect(
+      tester.getSize(tree).height,
+      greaterThan(120),
+      reason: '1280x820 下三级导航至少 120 高，否则子笔记/附件点不到',
+    );
+
+    // Agent 栏是右侧独立一栏：展开后左栏列表仍在
+    await tester.tap(find.byTooltip('展开 Agent 栏'));
+    await tester.pumpAndSettle();
+    expect(find.text('三级导航'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, '新建日记'), findsWidgets);
+    expect(tester.takeException(), isNull, reason: '展开 Agent 栏不应溢出');
   }, skip: skip);
 }
 

@@ -16,12 +16,12 @@ import '../../state/app_state.dart';
 import 'assistant_cards.dart';
 import 'assistant_store.dart';
 
-/// Agent 助手面板：作为**左栏第二视图**（与日记列表切换），编辑区常驻可写。
-/// 单对话流 + 工具卡片；Esc/关闭按钮切回列表。
+/// Agent 助手面板：作为**右侧独立一栏**（可折叠），左栏列表与编辑区常驻。
+/// 单对话流 + 工具卡片；Esc/收起按钮折叠这一栏。
 class AssistantPanel extends StatefulWidget {
   const AssistantPanel({super.key, this.onClose});
 
-  /// 切回「日记列表」视图。
+  /// 折叠右侧助手栏。
   final VoidCallback? onClose;
 
   @override
@@ -722,8 +722,8 @@ class _AssistantPanelState extends State<AssistantPanel> {
                 ),
                 if (widget.onClose != null)
                   IconButton(
-                    tooltip: '回到日记列表（Esc）',
-                    icon: const Icon(Icons.view_list_outlined, size: 18),
+                    tooltip: '收起助手栏（Esc）',
+                    icon: const Icon(Icons.keyboard_double_arrow_right, size: 18),
                     onPressed: widget.onClose,
                   ),
               ],

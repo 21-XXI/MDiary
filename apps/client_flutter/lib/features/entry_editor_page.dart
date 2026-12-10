@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -11,7 +12,6 @@ import '../data/note_links.dart';
 import '../state/app_state.dart';
 import '../modules/block_edit.dart';
 import '../ui/markdown_view.dart';
-import 'child_note_page.dart';
 import '../ui/emoji_picker.dart';
 import '../ui/markdown_editor.dart';
 import '../ui/symbol_palette.dart';
@@ -22,10 +22,22 @@ enum EditorMode { edit, split, preview }
 ///
 /// 本组件不直接写数据库：内容变化交给 AppState 做 800ms 防抖落库。
 class EntryEditorPage extends StatefulWidget {
-  const EntryEditorPage({super.key, required this.state, required this.entry});
+  const EntryEditorPage({
+    super.key,
+    required this.state,
+    required this.entry,
+    this.activeChildId,
+    this.onSelectLevel,
+  });
 
   final AppState state;
   final Entry entry;
+
+  /// 就地显示的子笔记 id（来自左栏三级导航）；null = 主笔记。
+  final String? activeChildId;
+
+  /// 切换层级：传子笔记 id 就地打开，传 null 回到主笔记。
+  final ValueChanged<String?>? onSelectLevel;
 
   @override
   State<EntryEditorPage> createState() => _EntryEditorPageState();
@@ -44,11 +56,15 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   EditorMode _mode = EditorMode.edit;
 
-  /// 三栏开关（窄窗自动退化标签页，不受这两个开关影响）。
-  bool _showNotes = true;
-  bool _showAttachments = true;
   List<Attachment> _attachments = const <Attachment>[];
   bool _busy = false;
+
+  /// 就地打开的子笔记（三级导航里的第 2 级）：内容在这里编辑，不再弹新页面。
+  Attachment? _child;
+  MarkdownEditingController? _childBody;
+  Timer? _childSaveTimer;
+  String _childSavedText = '';
+  bool _childPreview = false;
 
   AppState get _state => widget.state;
 
@@ -56,6 +72,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   void initState() {
     super.initState();
     _reloadAttachments();
+    _syncChild();
     _bodyScroll.addListener(() {
       if (_gutterScroll.hasClients && _bodyScroll.hasClients) {
         _gutterScroll.jumpTo(_bodyScroll.offset);
@@ -77,16 +94,76 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       }
     });
     }
+    if (oldWidget.entry.id != widget.entry.id ||
+        oldWidget.activeChildId != widget.activeChildId) {
+      _syncChild();
+    }
   }
 
   @override
   void dispose() {
+    _childSaveTimer?.cancel();
+    _childBody?.dispose();
     _titleController.dispose();
     _bodyController.dispose();
     _bodyFocus.dispose();
     _bodyScroll.dispose();
     _gutterScroll.dispose();
     super.dispose();
+  }
+
+  /// 把编辑区切到 [widget.activeChildId] 指向的子笔记（或切回主笔记）。
+  ///
+  /// 切换前先把没落库的改动冲掉，避免「点走就丢」。
+  void _syncChild() {
+    _flushChildNow();
+    final id = widget.activeChildId;
+    _child = null;
+    _childPreview = false;
+    _childBody?.dispose();
+    _childBody = null;
+    if (id == null) return;
+    for (final attachment in _attachments) {
+      if (attachment.id != id) continue;
+      final text = _state.attachmentText(attachment) ?? '';
+      _child = attachment;
+      _childSavedText = text;
+      _childBody = MarkdownEditingController(text: text);
+      return;
+    }
+  }
+
+  void _onChildChanged(String value) {
+    _childSaveTimer?.cancel();
+    _childSaveTimer = Timer(const Duration(milliseconds: 800), _flushChildNow);
+    setState(() {});
+  }
+
+  /// 子笔记就地保存：同一份 md 更新内容，主文件里的链接由 AppState 同步重写。
+  void _flushChildNow() {
+    _childSaveTimer?.cancel();
+    final child = _child;
+    final controller = _childBody;
+    if (child == null || controller == null) return;
+    if (controller.text == _childSavedText) return;
+    final text = controller.text;
+    _childSavedText = text;
+    unawaited(
+      _state
+          .saveMarkdownNote(
+            widget.entry,
+            filename: child.filename,
+            text: text,
+            existing: child,
+          )
+          .then((saved) {
+            if (!mounted) return;
+            setState(() {
+              _child = saved;
+              _reloadAttachments();
+            });
+          }),
+    );
   }
 
   void _reloadAttachments() {
@@ -288,7 +365,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     if (reference.startsWith('wiki:')) {
       final note = noteBySlug(_attachments, reference.substring(5));
       if (note != null) {
-        _showNoteDialog(existing: note);
+        widget.onSelectLevel?.call(note.id);
         return;
       }
       _showMessage('子笔记不存在：${reference.substring(5)}');
@@ -299,7 +376,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     if (sha != null) {
       final note = noteBySha(_attachments, sha);
       if (note != null && isNoteAttachment(note)) {
-        _showNoteDialog(existing: note);
+        widget.onSelectLevel?.call(note.id);
         return;
       }
     }
@@ -308,7 +385,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       final slug = noteSlug(p.basename(reference));
       final note = noteBySlug(_attachments, slug);
       if (note != null) {
-        _showNoteDialog(existing: note);
+        widget.onSelectLevel?.call(note.id);
         return;
       }
     }
@@ -326,59 +403,15 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    // 子笔记就地显示在主笔记页面上：同一个编辑区，只是内容换成那一篇。
+    if (_child != null) {
+      return _buildChildNote(context);
+    }
     return Column(
       children: <Widget>[
         _buildToolbar(context),
         const Divider(height: 1),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              // 三栏：主 md 导览 | 子笔记 | 附件参考；窄窗退化标签页。
-              if (constraints.maxWidth < 900) {
-                return DefaultTabController(
-                  length: 3,
-                  child: Column(
-                    children: <Widget>[
-                      const TabBar(
-                        tabs: <Widget>[
-                          Tab(text: '导览'),
-                          Tab(text: '子笔记'),
-                          Tab(text: '附件'),
-                        ],
-                      ),
-                      Expanded(
-                        child: TabBarView(
-                          children: <Widget>[
-                            _buildBody(context),
-                            _notesPanel(context),
-                            _attachmentsPanel(context),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }
-              return Row(
-                children: <Widget>[
-                  Expanded(child: _buildBody(context)),
-                  if (_showNotes) ...<Widget>[
-                    const VerticalDivider(width: 1),
-                    SizedBox(width: 260, child: _notesPanel(context)),
-                  ],
-                  if (_showAttachments) ...<Widget>[
-                    const VerticalDivider(width: 1),
-                    SizedBox(width: 240, child: _attachmentsPanel(context)),
-                  ],
-                ],
-              );
-            },
-          ),
-        ),
-        if (_attachments.isNotEmpty && !_showAttachments) ...<Widget>[
-          const Divider(height: 1),
-          _buildAttachmentStrip(context),
-        ],
+        Expanded(child: _buildBody(context)),
         _buildWikiBar(context),
         const Divider(height: 1),
         _buildFooter(context, scheme),
@@ -386,146 +419,107 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     );
   }
 
-  /// 中栏：子 md 笔记列表（三级架构第二级）。
-  Widget _notesPanel(BuildContext context) {
+  /// 子笔记就地编辑：面包屑 + 编辑/预览，800ms 防抖自动落库。
+  Widget _buildChildNote(BuildContext context) {
     final theme = Theme.of(context);
-    final notes = <Attachment>[
-      for (final attachment in _attachments)
-        if (isNoteAttachment(attachment)) attachment,
-    ];
-    // 反链统计：其它子笔记正文里 [[slug]] 指向本篇的次数。
-    final incoming = <String, int>{};
-    for (final source in notes) {
-      final text = _state.attachmentText(source) ?? '';
-      for (final match
-          in RegExp(r'\[\[([^\]\n]+)\]\]').allMatches(text)) {
-        final target = match.group(1)!.trim();
-        incoming[target] = (incoming[target] ?? 0) + 1;
-      }
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
-          child: Row(
-            children: <Widget>[
-              Text('子笔记 ${notes.length}', style: theme.textTheme.titleSmall),
-              const Spacer(),
-              IconButton(
-                tooltip: '新建子笔记',
-                icon: const Icon(Icons.note_add_outlined, size: 18),
-                onPressed: _busy ? null : () => _showNoteDialog(),
-              ),
-              IconButton(
-                tooltip: '收起',
-                icon: const Icon(Icons.chevron_right, size: 18),
-                onPressed: () => setState(() => _showNotes = false),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: notes.isEmpty
-              ? Center(
-                  child: Text(
-                    '还没有子笔记\n学习完成后在这里写笔记',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.labelSmall,
-                  ),
-                )
-              : ListView(
-                  children: <Widget>[
-                    for (final note in notes)
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.description_outlined, size: 18),
-                        title: Text(
-                          note.filename,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${noteSlug(note.filename)}'
-                          '${(incoming[noteSlug(note.filename)] ?? 0) > 0 ? ' · 被引 ${incoming[noteSlug(note.filename)]} 次' : ''}',
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        onTap: () => _showNoteDialog(existing: note),
-                      ),
-                  ],
-                ),
-        ),
-      ],
+    final scheme = theme.colorScheme;
+    final child = _child!;
+    final controller = _childBody!;
+    final style = AppTheme.editorStyle(
+      _state.editorFontSize,
+      scheme.onSurface,
+      fontFamily: _state.editorFont,
     );
-  }
-
-  /// 右栏：参考资料附件（三级架构第三级）。
-  Widget _attachmentsPanel(BuildContext context) {
-    final theme = Theme.of(context);
-    final refs = <Attachment>[
-      for (final attachment in _attachments)
-        if (!isNoteAttachment(attachment)) attachment,
-    ];
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 4, 4),
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
           child: Row(
             children: <Widget>[
-              Text('参考附件 ${refs.length}', style: theme.textTheme.titleSmall),
-              const Spacer(),
-              IconButton(
-                tooltip: '插入附件',
-                icon: const Icon(Icons.attach_file, size: 18),
-                onPressed: _busy ? null : _insertAttachment,
+              TextButton.icon(
+                onPressed: () => widget.onSelectLevel?.call(null),
+                icon: const Icon(Icons.arrow_back, size: 16),
+                label: const Text('主笔记'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
               ),
-              IconButton(
-                tooltip: '收起',
-                icon: const Icon(Icons.chevron_right, size: 18),
-                onPressed: () => setState(() => _showAttachments = false),
+              Icon(Icons.chevron_right, size: 16, color: scheme.outline),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  child.filename,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const <ButtonSegment<bool>>[
+                  ButtonSegment<bool>(
+                    value: false,
+                    icon: Icon(Icons.edit_note, size: 18),
+                    label: Text('编辑'),
+                  ),
+                  ButtonSegment<bool>(
+                    value: true,
+                    icon: Icon(Icons.visibility_outlined, size: 18),
+                    label: Text('预览'),
+                  ),
+                ],
+                selected: <bool>{_childPreview},
+                onSelectionChanged: (selection) =>
+                    setState(() => _childPreview = selection.first),
               ),
             ],
           ),
         ),
+        const Divider(height: 1),
         Expanded(
-          child: refs.isEmpty
-              ? Center(
-                  child: Text(
-                    '还没有参考附件',
-                    style: theme.textTheme.labelSmall,
-                  ),
+          child: _childPreview
+              ? MarkdownView(
+                  data: controller.text,
+                  resolveLocalPath: _resolveReference,
+                  emoji: _state.emojiMap,
+                  resolveName: _nameOfReference,
+                  onOpenLink: _onOpenReference,
+                  resolveNote: _resolveNoteText,
+                  onModuleChanged: (lang, index, json) {
+                    controller.text = replaceBlock(controller.text, index, json);
+                    _onChildChanged(controller.text);
+                  },
+                  onTaskToggle: (index, checked) {
+                    controller.text = flipTask(controller.text, index, checked);
+                    _onChildChanged(controller.text);
+                  },
                 )
-              : ListView(
-                  children: <Widget>[
-                    for (final attachment in refs)
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.insert_drive_file_outlined,
-                            size: 18),
-                        title: Text(
-                          attachment.filename,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: Text(
-                          '${(attachment.sizeBytes / 1024).toStringAsFixed(0)} KB',
-                          style: theme.textTheme.labelSmall,
-                        ),
-                        onTap: () => _openAttachment(
-                          attachment,
-                          _resolveReference(attachment.relativeRef),
-                        ),
-                        trailing: IconButton(
-                          tooltip: '移除',
-                          icon: const Icon(Icons.delete_outline, size: 16),
-                          onPressed: () =>
-                              _confirmRemoveAttachment(attachment),
-                        ),
-                      ),
-                  ],
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                  child: TextField(
+                    key: const Key('child-note-editor'),
+                    controller: controller,
+                    focusNode: _bodyFocus,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    style: style,
+                    inputFormatters: <TextInputFormatter>[
+                      AutoPairFormatter(),
+                    ],
+                    onChanged: _onChildChanged,
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.zero,
+                      hintText: '写子笔记…自动保存，并用 [[其它子笔记]] 互链',
+                    ),
+                  ),
                 ),
         ),
+        const Divider(height: 1),
+        _buildFooter(context, scheme, chars: controller.text.length),
       ],
     );
   }
@@ -700,34 +694,13 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                       icon: const Icon(Icons.checklist_outlined),
                     ),
                     IconButton(
-                      tooltip: _showNotes ? '收起子笔记栏' : '展开子笔记栏',
-                      onPressed: () => setState(() => _showNotes = !_showNotes),
-                      icon: Icon(
-                        _showNotes
-                            ? Icons.view_sidebar_outlined
-                            : Icons.view_sidebar,
-                        size: 20,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: _showAttachments ? '收起附件栏' : '展开附件栏',
-                      onPressed: () =>
-                          setState(() => _showAttachments = !_showAttachments),
-                      icon: Icon(
-                        _showAttachments
-                            ? Icons.folder_outlined
-                            : Icons.folder_open,
-                        size: 20,
-                      ),
-                    ),
-                    IconButton(
                       tooltip: '符号与公式',
                       onPressed: () => showSymbolPalette(context, _bodyController),
                       icon: const Icon(Icons.functions),
                     ),
                     IconButton(
                       tooltip: '添加子 md 文件',
-                      onPressed: _busy ? null : () => _showNoteDialog(),
+                      onPressed: _busy ? null : _createChildNote,
                       icon: const Icon(Icons.note_add_outlined),
                     ),
                     IconButton(
@@ -985,40 +958,6 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     );
   }
 
-  /// 附件条上的 ×：确认后移除索引行、正文引用与孤儿字节。
-  Future<void> _confirmRemoveAttachment(Attachment attachment) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('移除附件'),
-        content: Text(
-          '移除「${attachment.filename}」？会同时删除正文里的引用；'
-          '库内字节在没有其它日记引用时一并清理，不可恢复。',
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('移除'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    await _state.flushNow();
-    await _state.removeAttachment(widget.entry, attachment);
-    if (!mounted) return;
-    setState(() {
-      _reloadAttachments();
-      _bodyController.text =
-          _state.entryRepo.findById(widget.entry.id)?.bodyMd ??
-          _bodyController.text;
-    });
-  }
-
   /// 任务进度：解析正文 `- [ ]` / `- [x]`，勾选即改写正文并立即落库。
   Future<void> _showTasks() async {
     final pattern = RegExp(r'^(\s*[-*+] \[)([ xX])(\])', multiLine: true);
@@ -1092,93 +1031,76 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     return i < 0 ? text.length : i;
   }
 
-  void _openAttachment(Attachment attachment, String? local) {
-    if (attachment.filename.toLowerCase().endsWith('.md')) {
-      _showNoteDialog(existing: attachment);
-      return;
-    }
-    if (local != null) _state.openInSystem(local);
-  }
-
-  Future<void> _showNoteDialog({Attachment? existing}) async {
-    final result = await Navigator.of(context).push<Map<String, String>>(
-      MaterialPageRoute<Map<String, String>>(
-        builder: (_) => ChildNotePage(
-          initialName: existing?.filename ?? '子笔记.md',
-          initialText: existing == null
-              ? ''
-              : (_state.attachmentText(existing) ?? ''),
+  /// 新建子笔记：只问文件名，建完直接在编辑区里打开（不跳新页面）。
+  Future<void> _createChildNote() async {
+    final controller = TextEditingController(text: '子笔记.md');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('新建子笔记'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+          decoration: const InputDecoration(
+            labelText: '文件名',
+            hintText: '例如：学习笔记.md',
+            border: OutlineInputBorder(),
+          ),
         ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('创建'),
+          ),
+        ],
       ),
     );
-    if (result == null) return;
-    await _state.saveMarkdownNote(
-      widget.entry,
-      filename: result['name'] ?? '子笔记.md',
-      text: result['text'] ?? '',
-      existing: existing,
-    );
-    if (!mounted) return;
-    final updated = _state.entryRepo.findById(widget.entry.id);
-    if (updated != null) {
-      _bodyController.text = updated.bodyMd;
-      _onBodyChanged(updated.bodyMd);
-    }
-    _reloadAttachments();
-    _bodyScroll.addListener(() {
-      if (_gutterScroll.hasClients && _bodyScroll.hasClients) {
-        _gutterScroll.jumpTo(_bodyScroll.offset);
+    controller.dispose();
+    if (name == null || !mounted) return;
+    final trimmed = name.trim();
+    final filename = trimmed.isEmpty
+        ? '子笔记.md'
+        : (trimmed.toLowerCase().endsWith('.md') ? trimmed : '$trimmed.md');
+    setState(() => _busy = true);
+    try {
+      final note = await _state.saveMarkdownNote(
+        widget.entry,
+        filename: filename,
+        text: '',
+      );
+      if (!mounted) return;
+      final updated = _state.entryRepo.findById(widget.entry.id);
+      if (updated != null) {
+        _bodyController.text = updated.bodyMd;
+        _onBodyChanged(updated.bodyMd);
       }
-    });
+      _reloadAttachments();
+      widget.onSelectLevel?.call(note.id);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
-  Widget _buildAttachmentStrip(BuildContext context) {
+  /// [chars] 传子笔记字数时，页脚只报那一篇（就地编辑子笔记的场景）。
+  Widget _buildFooter(
+    BuildContext context,
+    ColorScheme scheme, {
+    int? chars,
+  }) {
     final theme = Theme.of(context);
-    return SizedBox(
-      height: 56,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        itemCount: _attachments.length,
-        separatorBuilder: (context, index) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final attachment = _attachments[index];
-          final local = _state.localPathOf(attachment);
-          final missing = local == null;
-          return InputChip(
-            avatar: Icon(
-              missing
-                  ? Icons.link_off
-                  : (attachment.filename.endsWith('.md')
-                        ? Icons.description_outlined
-                        : Icons.attachment),
-              size: 16,
-              color: missing
-                  ? theme.colorScheme.error
-                  : theme.colorScheme.primary,
-            ),
-            label: Text(
-              '${attachment.filename}  ${formatBytes(attachment.sizeBytes)}',
-              style: theme.textTheme.labelSmall,
-            ),
-            onPressed: () => _openAttachment(attachment, local),
-            onDeleted: () => _confirmRemoveAttachment(attachment),
-            tooltip: missing ? '附件文件缺失' : '用系统默认程序打开',
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildFooter(BuildContext context, ColorScheme scheme) {
-    final theme = Theme.of(context);
-    final chars = countCharacters(_bodyController.text);
+    final childMode = chars != null;
+    final mainChars = countCharacters(_bodyController.text);
     var childChars = 0;
     for (final attachment in _attachments) {
       if (!attachment.filename.toLowerCase().endsWith('.md')) continue;
       childChars += countCharacters(_state.attachmentText(attachment) ?? '');
     }
-    final totalChars = chars + childChars;
+    final totalChars = childMode ? chars : mainChars + childChars;
     final updated = widget.entry.updatedAt;
     final style = theme.textTheme.labelSmall?.copyWith(
       color: scheme.onSurfaceVariant,
@@ -1196,10 +1118,12 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
             Tooltip(
               message:
                   '字数按字符统计：不计空格与换行，Markdown 标记（#、*、[] 等）也计入。\n'
-                  '当前 $chars 字。',
+                  '当前 $totalChars 字。',
               child: Text(
-                '${formatDayLabel(widget.entry.entryDate)} · $totalChars 字'
-                '${childChars > 0 ? '（子 $childChars）' : ''}',
+                childMode
+                    ? '子笔记 · $totalChars 字'
+                    : '${formatDayLabel(widget.entry.entryDate)} · $totalChars 字'
+                          '${childChars > 0 ? '（子 $childChars）' : ''}',
                 style: style,
               ),
             ),
