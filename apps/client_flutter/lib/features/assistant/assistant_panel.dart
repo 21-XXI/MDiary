@@ -441,6 +441,88 @@ class _AssistantPanelState extends State<AssistantPanel> {
     );
   }
 
+  /// 切换对话角色：纯对话 / 模型默认预设 / 最新 skill / 指定 skill。
+  Future<void> _pickPersona() async {
+    final skills = state.skillNames;
+    final current = state.memorySkillSelection;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              child: Text(
+                '对话角色',
+                style: Theme.of(sheetContext).textTheme.titleSmall,
+              ),
+            ),
+            _personaTile(
+              sheetContext,
+              value: AppState.memoryPlain,
+              current: current,
+              title: '纯对话',
+              subtitle: '不注入 skill，只带滚动摘要与最近对话',
+              icon: Icons.chat_bubble_outline,
+            ),
+            _personaTile(
+              sheetContext,
+              value: AppState.memoryModelPreset,
+              current: current,
+              title: '模型默认预设',
+              subtitle: '不注入 skill，用模型自己的说话风格',
+              icon: Icons.tune,
+            ),
+            _personaTile(
+              sheetContext,
+              value: AppState.memoryLatestSkill,
+              current: current,
+              title: '最新 skill（自动跟随）',
+              subtitle: skills.isEmpty ? '还没有 skill，等同默认预设' : skills.first,
+              icon: Icons.auto_awesome,
+            ),
+            if (skills.isNotEmpty) const Divider(height: 12),
+            for (final skill in skills)
+              _personaTile(
+                sheetContext,
+                value: skill,
+                current: current,
+                title: skill,
+                subtitle: '用这个 skill 当角色',
+                icon: Icons.theater_comedy_outlined,
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked == null || !mounted || picked == current) return;
+    state.setMemorySkill(picked);
+  }
+
+  Widget _personaTile(
+    BuildContext sheetContext, {
+    required String value,
+    required String current,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+  }) => ListTile(
+    dense: true,
+    leading: Icon(icon, size: 18),
+    title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+    subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+    trailing: value == current
+        ? Icon(
+            Icons.check,
+            size: 18,
+            color: Theme.of(sheetContext).colorScheme.primary,
+          )
+        : null,
+    onTap: () => Navigator.of(sheetContext).pop(value),
+  );
+
   Future<void> _pickTopicThenResearch() async {
     final controller = TextEditingController();
     final topic = await showDialog<String>(
@@ -691,6 +773,33 @@ class _AssistantPanelState extends State<AssistantPanel> {
                   ),
           ),
           const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 28),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: _busy ? null : _pickPersona,
+                icon: Icon(
+                  state.memoryUsesSkill
+                      ? Icons.theater_comedy_outlined
+                      : Icons.chat_bubble_outline,
+                  size: 14,
+                ),
+                label: Text(
+                  '角色：${state.memorySkillName ?? '默认'}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall,
+                ),
+              ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Wrap(

@@ -244,9 +244,13 @@ class AppState extends ChangeNotifier implements LibraryHost {
   List<MemoryMessage> loadMemoryChat() => ragController.loadMemoryChat();
   static const String memoryModelPreset = RagController.memoryModelPreset;
   static const String memoryLatestSkill = RagController.memoryLatestSkill;
+  static const String memoryPlain = RagController.memoryPlain;
   String get memorySkillSelection => ragController.memorySkillSelection;
   void setMemorySkill(String value) => ragController.setMemorySkill(value);
   String? get memorySkillName => ragController.memorySkillName;
+  bool get memoryUsesSkill => ragController.memoryUsesSkill;
+  List<String> get skillNames =>
+      <String>[for (final skill in ragController.listSkills()) skill.name];
   Future<MemoryMessage> askMemory(String question) =>
       ragController.askMemory(question);
   Stream<String> streamMemory(String question) =>

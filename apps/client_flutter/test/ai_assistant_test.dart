@@ -193,6 +193,23 @@ void main() {
     expect(find.text('切分'), findsOneWidget);
     expect(find.text('新建日记'), findsNothing, reason: '左栏已被助手视图替换');
 
+    // 角色按钮：默认最新 skill（没有 skill 时显示默认预设），可切到纯对话
+    final personaButton = find.ancestor(
+      of: find.textContaining('角色：'),
+      matching: find.byType(OutlinedButton),
+    );
+    expect(personaButton, findsOneWidget);
+    await tester.tap(personaButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('纯对话'), findsOneWidget);
+    expect(find.text('模型默认预设'), findsWidgets);
+    await tester.tap(find.text('纯对话'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(state.memoryUsesSkill, isFalse);
+    expect(find.text('角色：纯对话（不用 skill）'), findsOneWidget);
+
     // Esc 切回日记列表
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();

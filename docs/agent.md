@@ -35,8 +35,22 @@
 | `app_reindex` / `app_daily` / `app_report` / `app_soul` | app_commands | 幂等的后台命令 |
 | `app_skill` / `app_status` | app_commands | 预览 skill / 自检 |
 
-同一张表给三处用：应用内助手（`/问` 的工具循环）、MCP `tools/list`
-（开启 `allow_app_commands` 时）、`--run-command` headless。
+同一张表给三处用：应用内助手（`/问` 的工具循环）、MCP `tools/list`（开启
+`allow_app_commands` **且**给了命令宿主时；当前 CLI 只读启动不注册，写命令请用
+headless `--run-command`）、`--run-command` headless。
+
+## 对话角色（skill / 纯对话）
+
+聊天框上方「角色：…」按钮切换，按库记住（`meta: memory_skill`）：
+
+| 选项 | 行为 |
+|---|---|
+| 纯对话（`__plain__`） | 不注入 skill，只带滚动摘要 + 最近 20 条对话；**不需要「读取 skill」权限** |
+| 模型默认预设（`__model__`） | 同上，语义上表示「用模型自己的风格」 |
+| 最新 skill | 跟随最新一份 skill（默认） |
+| 指定 skill | 用某一份 skill 当人设 |
+
+`/问`（检索问答）不受这个开关影响，它始终走工具循环 + 引用。
 
 ## 目录授权
 

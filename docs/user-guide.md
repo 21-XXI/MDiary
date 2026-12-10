@@ -1,10 +1,10 @@
-# MDiary 使用说明（v2.10.1 Windows）
+# MDiary 使用说明（v2.10.2 Windows）
 
 > 替换 v1.0 旧版（已归档 `_archive/user-guide.md`）。功能细节另见包内各专题文档。
 
 ## 1. 安装与启动
 
-1. 解压 `MDiary-2.10.1-windows-x64.zip` 到任意目录（**整个目录一起移动**，
+1. 解压 `MDiary-2.10.2-windows-x64.zip` 到任意目录（**整个目录一起移动**，
    `mdiary.exe` 依赖同级的 `data\`、`flutter_windows.dll`、`sqlite3.dll`）。
 2. 双击 `mdiary.exe`。首次运行若被 SmartScreen 拦截：更多信息 → 仍要运行（未做代码签名）。
 3. 绿色版：不写注册表、不装服务；数据默认在 exe 同目录 `MDiaryData\`，整目录拷走即搬家。
@@ -51,7 +51,9 @@ Ctrl+F 查找替换（大小写/正则）、大纲、Ctrl+P 命令面板（插�
 
 **Agent 助手**（导航栏机器人图标：**左栏在「日记列表 ↔ 助手」间切换**，Esc/列表按钮切回；
 编辑区常驻，可一边编辑一边对话）：单对话流 + 工具卡片。
-普通聊天走记忆人设（skill/预设/滚动摘要）；快捷 chips 与 slash 命令：
+普通聊天走记忆人设（skill/预设/滚动摘要），聊天框上方「角色：…」可切换
+**纯对话 / 模型默认预设 / 最新 skill / 指定 skill**（按库记住，纯对话不需要「读取 skill」权限）；
+快捷 chips 与 slash 命令：
 `/切分 [目录]`、`/资料 <主题> [到 <目录>]`、`/计划 [目录] [N天] [H小时]`、`/蒸馏`、`/设置`、
 `/问 问题`、`/命令 reindex|daily|report|soul|skill|status|search`。
 分词/计划出**预览卡片**（逐条勾选/编辑→确认导入）；蒸馏出预览确认卡片；

@@ -229,7 +229,10 @@ class RagController extends ChangeNotifier implements AppCommandHost {
   static const String memoryModelPreset = '__model__';
   static const String memoryLatestSkill = '__latest__';
 
-  /// 记忆对话当前选择的 skill：`__model__` / `__latest__` / skill 目录名。
+  /// 纯对话：不注入任何 skill，只带滚动摘要与最近对话。
+  static const String memoryPlain = '__plain__';
+
+  /// 记忆对话当前选择的 skill：`__plain__` / `__model__` / `__latest__` / skill 目录名。
   String get memorySkillSelection =>
       _metaRepo.get('memory_skill') ?? memoryLatestSkill;
 
@@ -238,9 +241,16 @@ class RagController extends ChangeNotifier implements AppCommandHost {
     notifyListeners();
   }
 
+  /// 当前是否走 skill 角色；`__plain__` / `__model__` 都算纯对话。
+  bool get memoryUsesSkill {
+    final selection = memorySkillSelection;
+    return selection != memoryPlain && selection != memoryModelPreset;
+  }
+
   String? get memorySkillName {
     final selection = memorySkillSelection;
     final skills = listSkills();
+    if (selection == memoryPlain) return '纯对话（不用 skill）';
     if (selection == memoryModelPreset) return '模型默认预设';
     if (selection == memoryLatestSkill) {
       return skills.isEmpty ? '模型默认预设' : skills.first.name;
@@ -269,17 +279,21 @@ class RagController extends ChangeNotifier implements AppCommandHost {
   }
 
   /// 流式记忆对话：逐 chunk yield，结束后整条落库；失败不落半条回答。
+  ///
+  /// 纯对话（`__plain__`）不需要读 skill，所以不受「读取 skill」权限限制。
   Stream<String> streamMemory(String question) async* {
-    if (!_agentConfig.allowReadSkill) {
+    final usesSkill = memoryUsesSkill;
+    if (usesSkill && !_agentConfig.allowReadSkill) {
       throw StateError('Agent 权限关闭：读取 skill');
     }
-    final skillMarkdown = _memorySkillMarkdown();
+    final skillMarkdown = usesSkill ? _memorySkillMarkdown() : '';
     final history = loadMemoryChat();
     final prompt = buildMemoryPrompt(
       skill: skillMarkdown,
       history: history,
       question: question,
       summary: _loadMemorySummary(),
+      plain: !usesSkill,
     );
     final store = MemoryChatStore(memoryChatPath);
     store.append(
@@ -308,7 +322,9 @@ class RagController extends ChangeNotifier implements AppCommandHost {
       'memory',
       1,
       true,
-      skillMarkdown.isEmpty ? '普通对话（模型默认预设）' : question,
+      !usesSkill
+          ? '纯对话（不用 skill）'
+          : (skillMarkdown.isEmpty ? '普通对话（模型默认预设）' : question),
     );
     if (loadMemoryChat().length % 10 == 0) {
       unawaited(_refreshMemorySummary());

@@ -73,14 +73,18 @@ class MemoryChatStore {
       p.join(libraryDir, 'agent', 'chat.jsonl');
 }
 
-/// 记忆对话提示词：skill 是唯一的人设/知识来源（按用户选择，不检索日记）。
+/// 记忆对话提示词：skill 是角色人设来源（按用户选择，不检索日记）。
+///
+/// [plain] 为真时走「纯对话」：不注入 skill、不套用 skill 的规则，
+/// 只保留通用约束 + 滚动摘要 + 最近对话，方便临时问答不被角色设定带跑。
 String buildMemoryPrompt({
   required String skill,
   required List<MemoryMessage> history,
   required String question,
   String summary = '',
+  bool plain = false,
 }) {
-  final trimmed = skill.trim();
+  final trimmed = plain ? '' : skill.trim();
   final buffer = StringBuffer();
   if (trimmed.isNotEmpty) {
     buffer
@@ -95,6 +99,15 @@ String buildMemoryPrompt({
       ..writeln('2. skill 里没有的信息，直接说「skill 里没有提到」，不要猜；')
       ..writeln('3. 用第一人称、口语化中文回答，控制在 200 字以内；')
       ..writeln('4. 可以追问，但不要主动索取隐私。')
+      ..writeln();
+  } else if (plain) {
+    buffer
+      ..writeln('你是日记主人的助手，正在和他对话。')
+      ..writeln('规则：')
+      ..writeln('1. 用简洁、口语化的中文回答，不要堆砌套话；')
+      ..writeln('2. 不确定就直说，不要编造具体日期、金额、人名；')
+      ..writeln('3. 没有资料时不要假装查过日记；需要日记内容请让他用 /问；')
+      ..writeln('4. 不要主动索取隐私。')
       ..writeln();
   }
   final trimmedSummary = summary.trim();

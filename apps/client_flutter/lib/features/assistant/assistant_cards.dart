@@ -714,6 +714,16 @@ class AnswerCard extends StatelessWidget {
               '${payload['text'] ?? ''}',
               style: theme.textTheme.bodySmall,
             ),
+            if ('${payload['trace'] ?? ''}'.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '${payload['trace']}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             if (sources.isNotEmpty)
               Wrap(
                 spacing: 6,
