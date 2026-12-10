@@ -7,6 +7,7 @@ import '../core/formatters.dart';
 import '../data/data_root_migration.dart';
 import '../core/secret_store.dart';
 import '../rag/model_registry.dart';
+import '../rag/model_runtime.dart';
 import '../rag/rag_settings.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -164,6 +165,7 @@ class SettingsPage extends StatelessWidget {
               child: _ModelsCard(state: state),
             ),
           ),
+          _ModelHealthCard(state: state),
           const SectionLabel('隐私与云端'),
           Card(
             child: Padding(
@@ -429,7 +431,7 @@ class SettingsPage extends StatelessWidget {
           Card(
             child: ListTile(
               leading: const Icon(Icons.info_outline),
-              title: const Text('MDiary v2.9.2'),
+              title: const Text('MDiary v2.10.0'),
               subtitle: Text(
                 'Markdown 日记 · 本地 SQLite 存储 · 附件内容寻址\n'
                 '运行于 ${Platform.operatingSystem} ${Platform.version.split(' ').first}',
@@ -1383,5 +1385,104 @@ class _ModelsCard extends StatelessWidget {
     modelController.dispose();
     keyController.dispose();
     if (result != null) state.upsertModelProfile(result);
+  }
+}
+/// 近 7 天各角色模型调用健康度（读 `<数据目录>/model_stats.jsonl`）。
+///
+/// 只做展示：成功率、平均耗时、调用次数；失败率高标红，方便一眼发现
+/// 「云端 Key 挂了」「本地模型没拉」这类问题。
+class _ModelHealthCard extends StatefulWidget {
+  const _ModelHealthCard({required this.state});
+
+  final AppState state;
+
+  @override
+  State<_ModelHealthCard> createState() => _ModelHealthCardState();
+}
+
+class _ModelHealthCardState extends State<_ModelHealthCard> {
+  late List<ModelHealth> _rows = widget.state.modelHealth;
+
+  void _refresh() {
+    setState(() => _rows = widget.state.modelHealth);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text('模型健康度（近 7 天）', style: theme.textTheme.titleSmall),
+                ),
+                IconButton(
+                  tooltip: '刷新',
+                  icon: const Icon(Icons.refresh, size: 18),
+                  onPressed: _refresh,
+                ),
+              ],
+            ),
+            if (_rows.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4, right: 8),
+                child: Text(
+                  '还没有调用记录；跑一次问答或生成后这里会有成功率与耗时',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              for (final row in _rows)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4, right: 8),
+                  child: Row(
+                    children: <Widget>[
+                      SizedBox(
+                        width: 120,
+                        child: Text(
+                          _roleLabel(row.role),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          row.label,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: row.healthy
+                                ? theme.colorScheme.onSurfaceVariant
+                                : theme.colorScheme.error,
+                          ),
+                        ),
+                      ),
+                      if (row.failures > 0)
+                        Text(
+                          '失败 ${row.failures}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _roleLabel(String role) {
+    for (final value in ModelRole.values) {
+      if (value.name == role) return value.label;
+    }
+    return role.isEmpty ? '未分角色' : role;
   }
 }

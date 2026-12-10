@@ -27,7 +27,7 @@ void main() {
     expect(loaded.allowSearchDiary, isTrue);
     expect(
       AgentConfig.fromJson(<String, Object?>{'max_steps': 99}).maxSteps,
-      10,
+      12,
     );
   });
 

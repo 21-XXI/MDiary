@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../agent/app_commands.dart';
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
 import '../data/entry_repository.dart';
@@ -13,6 +14,7 @@ import '../data/tag_repository.dart';
 import '../rag/agent_config.dart';
 import '../rag/answer.dart';
 import '../rag/chat.dart';
+import '../rag/daily_job.dart';
 import '../rag/diary_segmenter.dart';
 import '../rag/embedder.dart';
 import '../rag/memory_chat.dart';
@@ -30,7 +32,7 @@ import 'model_settings.dart';
 ///
 /// 持有按库重绑的仓储引用与懒打开的索引服务；切换库时宿主调 [rebind]
 /// （关旧索引、换仓储），模型设置来自全局的 [ModelSettingsController]。
-class RagController extends ChangeNotifier {
+class RagController extends ChangeNotifier implements AppCommandHost {
   RagController({
     required this.models,
     required this._libraryRoot,
@@ -97,6 +99,7 @@ class RagController extends ChangeNotifier {
   }
 
   /// 本地 RAG：索引 / 检索 / 日报 / 灵魂档案共用（首次访问时打开）。
+  /// 向量角色（`ModelRole.embed`）配置了本地 profile 时优先用它，否则沿用旧设置。
   RagService get rag => _rag ??= RagService.open(
     libraryRoot: _libraryRoot,
     entries: _entries,
@@ -105,6 +108,7 @@ class RagController extends ChangeNotifier {
     store: _store,
     embedder:
         ragEmbedder ??
+        models.roleEmbedder ??
         OllamaEmbedder(
           model: models.ragSettings.embedModel,
           baseUrl: models.ragSettings.baseUrl,
@@ -142,7 +146,17 @@ class RagController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _logAgent(String kind, int steps, bool ok, String message) {
+  void _logAgent(
+    String kind,
+    int steps,
+    bool ok,
+    String message, {
+    String traceId = '',
+    String tools = '',
+    String errorCode = '',
+    String model = '',
+    List<Map<String, Object?>> stepsDetail = const <Map<String, Object?>>[],
+  }) {
     if (!_agentConfig.logEnabled) return;
     AgentRunLog(agentRunsPath).append(
       AgentRun(
@@ -151,8 +165,19 @@ class RagController extends ChangeNotifier {
         steps: steps,
         ok: ok,
         message: message,
+        traceId: traceId,
+        tools: tools,
+        errorCode: errorCode,
+        model: model,
+        stepsDetail: stepsDetail,
       ),
     );
+  }
+
+  /// 追加一条 agent 运行记录（面板的工具循环用）。
+  void appendAgentRun(AgentRun run) {
+    if (!_agentConfig.logEnabled) return;
+    AgentRunLog(agentRunsPath).append(run);
   }
 
   // ───────────────────────────── 记忆对话 ─────────────────────────────
@@ -574,6 +599,135 @@ class RagController extends ChangeNotifier {
 
   Future<SoulReport> regenerateSoul({bool force = true}) =>
       soulJob.generate(force: force);
+
+  /// 跑一次每日语义整理（摘要 + 标签建议）。agent / headless 共用。
+  Future<DailyRunReport> runDaily({bool force = false}) {
+    final job = DailySemanticJob(
+      rag: rag.database,
+      entries: _entries,
+      tags: _tags,
+      summarizer: models.ragSummarizer,
+    );
+    return job.runIfDue(force: force);
+  }
+
+  // ───────────────── AppCommandHost：软件命令（CLI / MCP / 应用内同源） ─────────────────
+
+  @override
+  Future<List<Map<String, Object?>>> commandSearch(
+    String query, {
+    int k = 8,
+  }) async {
+    final hits = await ragSearch(query, k: k);
+    return <Map<String, Object?>>[for (final hit in hits) hit.toJson()];
+  }
+
+  @override
+  Future<Map<String, Object?>> commandReindex({bool force = false}) async {
+    final started = DateTime.now();
+    try {
+      final report = await reindexRag(force: force);
+      final elapsed = DateTime.now().difference(started).inMilliseconds;
+      _logAgent('reindex', 1, true, '$report');
+      return <String, Object?>{
+        'ok': true,
+        'summary': '$report',
+        'elapsed_ms': elapsed,
+      };
+    } on Object catch (error) {
+      _logAgent('reindex', 1, false, '$error', errorCode: 'E_COMMAND');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> commandDaily({bool force = false}) async {
+    final report = await runDaily(force: force);
+    _logAgent('daily', 1, true, '$report');
+    return <String, Object?>{
+      'ok': true,
+      'summary': '$report',
+      'summarized': report.summarized,
+      'skipped': report.skipped,
+      'failed': report.failed,
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> commandReport({
+    DateTime? date,
+    bool force = false,
+  }) async {
+    final target = date ?? DateTime.now().subtract(const Duration(days: 1));
+    final result = await generateReport(target, force: force);
+    final day =
+        '${target.year}-${target.month.toString().padLeft(2, '0')}-'
+        '${target.day.toString().padLeft(2, '0')}';
+    final summary = result.skipped ? '$day 日报已存在' : '$day 日报已生成';
+    _logAgent('report', 1, result.error == null, summary);
+    return <String, Object?>{
+      'ok': result.error == null,
+      'summary': summary,
+      'date': day,
+      'model': result.model,
+      if (result.error != null) 'error': result.error,
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> commandSoul({bool force = false}) async {
+    final report = await regenerateSoul(force: force);
+    final summary = report.generated
+        ? 'soul.md 已更新（${report.bytes} 字节）'
+        : '这次没有更新：${report.skippedReason ?? '条件不满足'}';
+    _logAgent('soul', 1, report.generated, summary);
+    return <String, Object?>{
+      'ok': report.generated,
+      'summary': summary,
+      'path': report.path,
+      'bytes': report.bytes,
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> commandSkillPreview() async {
+    final markdown = await previewSkill();
+    return <String, Object?>{
+      'ok': true,
+      'summary': '蒸馏预览 ${markdown.length} 字（未落盘）',
+      'preview': markdown,
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> commandStatus() async {
+    final stats = ragStats;
+    final health = models.modelHealth();
+    final runs = loadAgentRuns();
+    final recent = runs.length > 5 ? runs.sublist(runs.length - 5) : runs;
+    return <String, Object?>{
+      'ok': true,
+      'summary':
+          '库 ${p.basename(_libraryRoot)}｜切片 ${stats.chunks}｜'
+          '向量 ${stats.model.isEmpty ? '未建' : stats.model}｜'
+          '角色健康 ${health.length} 条',
+      'library': _libraryRoot,
+      'chunks': stats.chunks,
+      'entries': stats.entries,
+      'attachments': stats.attachments,
+      'embed_model': stats.model,
+      'embed_dim': stats.dimension,
+      'health': <Map<String, Object?>>[
+        for (final item in health)
+          <String, Object?>{
+            'role': item.role,
+            'profile': item.profile,
+            'label': item.label,
+          },
+      ],
+      'runs': <Map<String, Object?>>[for (final run in recent) run.toJson()],
+    };
+  }
 
   @override
   void dispose() {

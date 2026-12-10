@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
+import 'agent/headless.dart';
 import 'app.dart';
 import 'core/app_logger.dart';
 import 'core/app_paths.dart';
@@ -19,9 +22,10 @@ import 'rag/daily_job.dart';
 import 'rag/rag_settings.dart';
 import 'state/app_state.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   registerBuiltinModules();
+  final headless = HeadlessRequest.parse(args);
   AppLogger? logger;
   try {
     await AppPaths.init();
@@ -77,6 +81,11 @@ Future<void> main() async {
       dataRootNotice: AppPaths.fallbackReason,
     );
     await state.bootstrap();
+    // headless：`mdiary.exe --run-command app_daily --json`，不开窗口直接跑软件命令。
+    if (headless != null) {
+      await _runHeadless(state, headless);
+      return;
+    }
     // 每天第一次启动时留一份一致性快照（失败不挡启动）。
     final autoBackup = await state.autoBackupIfDue();
     if (autoBackup != null) {
@@ -134,6 +143,61 @@ Future<void> main() async {
     fallback.install();
     runApp(_StartupFailureApp(message: '$error', details: '$stack'));
   }
+}
+
+/// 跑一条软件命令，把结果写到 `<数据目录>/agent/cmd-<时间戳>.json` 后退出。
+/// Windows 的 GUI 子系统没有稳定 stdout，所以文件是主通道、控制台尽力而为。
+Future<void> _runHeadless(AppState state, HeadlessRequest request) async {
+  final startedAt = DateTime.now();
+  Map<String, Object?> payload;
+  var code = 0;
+  try {
+    final result = await state.runAppCommand(request.name, request.args);
+    payload = <String, Object?>{
+      ...result.toJson(),
+      'elapsed_ms': DateTime.now().difference(startedAt).inMilliseconds,
+      'data_root': AppPaths.root.path,
+      'at': startedAt.toIso8601String(),
+    };
+    if (!result.ok) code = 1;
+  } on Object catch (error) {
+    payload = <String, Object?>{
+      'command': request.name,
+      'ok': false,
+      'summary': '$error',
+      'data_root': AppPaths.root.path,
+      'at': startedAt.toIso8601String(),
+    };
+    code = 1;
+  }
+  var written = '';
+  try {
+    final dir = Directory(p.join(AppPaths.root.path, 'agent'))
+      ..createSync(recursive: true);
+    final file = File(
+      p.join(dir.path, 'cmd-${startedAt.millisecondsSinceEpoch}.json'),
+    );
+    file.writeAsStringSync(
+      const JsonEncoder.withIndent('  ').convert(payload),
+      flush: true,
+    );
+    written = file.path;
+  } on Object catch (error) {
+    payload['write_error'] = '$error';
+  }
+  final text = const JsonEncoder.withIndent('  ').convert(payload);
+  try {
+    stdout.writeln(text);
+  } on Object {
+    // 无控制台时忽略。
+  }
+  final logger = AppLogger(resolveLogFile(''));
+  logger.log(
+    'Agent',
+    'headless ${request.name} ok=${payload['ok']} => $written',
+  );
+  state.dispose();
+  exit(code);
 }
 
 /// 启动失败时也要有窗口，告诉用户数据目录在哪、怎么救。

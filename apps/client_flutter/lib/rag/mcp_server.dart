@@ -4,16 +4,20 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import '../agent/app_commands.dart';
+import '../agent/tool_registry.dart';
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
 import '../data/entry_repository.dart';
 import '../data/models.dart';
 import '../data/tag_repository.dart';
 import 'agent_loop.dart';
+import 'agent_run.dart';
 import 'answer.dart';
 import 'chat.dart';
 import 'rag_service.dart';
 import 'study_planner.dart';
+import 'web_tools.dart' as web;
 
 /// MCP server（JSON-RPC 2.0 over stdio）：把日记库以**只读工具**暴露给通用 agent。
 ///
@@ -34,6 +38,8 @@ class McpServer {
     this.answerer,
     this.completer,
     this.agentMaxSteps = 3,
+    this.commands,
+    this.allowCommands = false,
   });
 
   final String libraryRoot;
@@ -57,6 +63,12 @@ class McpServer {
 
   /// agent_ask 工具循环步数上限。
   final int agentMaxSteps;
+
+  /// 软件命令执行者；为 null 时 app_* 不注册（CLI 只读场景）。
+  final AppCommandHost? commands;
+
+  /// 是否把 `app_*` 软件命令暴露给 MCP 客户端（agents.json allow_app_commands）。
+  final bool allowCommands;
 
   static const String defaultProtocolVersion = '2024-11-05';
   static const Set<String> knownProtocolVersions = <String>{
@@ -149,6 +161,7 @@ class McpServer {
   }
 
   Future<String> _dispatch(String name, Map<String, Object?> args) async {
+    if (name.startsWith('app_')) return _runAppCommand(name, args);
     switch (name) {
       case 'search_diary':
         return _searchDiary(args);
@@ -254,7 +267,7 @@ class McpServer {
   String get _dataRoot =>
       p.basename(libraryRoot) == 'db' ? p.dirname(libraryRoot) : libraryRoot;
 
-  /// 联网搜索（DuckDuckGo html，无 Key）；结果供 agent 存材料后排期。
+  /// 联网搜索：与其它入口共用 `searchWeb`（Bing RSS → DDG 兜底），国内可达。
   Future<String> _webSearch(Map<String, Object?> args) async {
     if (!allowWeb) {
       throw McpToolError('联网搜索未启用：Agent 设置打开「联网搜索」');
@@ -263,60 +276,58 @@ class McpServer {
     if (query is! String || query.trim().isEmpty) {
       throw McpToolError('query 必填');
     }
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    final k = args['k'] is num ? (args['k']! as num).toInt().clamp(1, 20) : 8;
     try {
-      final request = await client.getUrl(
-        Uri.parse(
-          'https://html.duckduckgo.com/html/?q=${Uri.encodeQueryComponent(query.trim())}',
-        ),
-      );
-      request.headers.set('User-Agent', 'Mozilla/5.0 (MDiary agent)');
-      final response = await request.close().timeout(
-        const Duration(seconds: 20),
-      );
-      final html = await response.transform(utf8.decoder).join();
+      final hits = await web.searchWeb(query.trim(), k: k);
+      final results = <Map<String, Object?>>[
+        for (final hit in hits) hit.toJson(),
+      ];
+      if (args['with_text'] == true) {
+        for (final result in results.take(3)) {
+          final url = '${result['url'] ?? ''}';
+          try {
+            result['text'] = await web.fetchWebText(url, maxChars: 3000);
+          } on Object catch (error) {
+            result['text_error'] = '$error';
+          }
+        }
+      }
       return jsonEncode(<String, Object?>{
         'query': query.trim(),
-        'results': parseDuckDuckGo(html),
+        'results': results,
       });
-    } on Object catch (error) {
-      throw McpToolError('web_search 失败：$error');
-    } finally {
-      client.close(force: true);
+    } on web.WebUnavailable catch (error) {
+      throw McpToolError('web_search 失败：${error.message}');
     }
   }
 
-  /// 解析 DuckDuckGo html 结果（标题/直链/摘要），最多 8 条。
-  static List<Map<String, String>> parseDuckDuckGo(String html) {
-    final out = <Map<String, String>>[];
-    final pattern = RegExp(
-      r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>'
-      r'[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)</a>',
-      caseSensitive: false,
-    );
-    for (final match in pattern.allMatches(html)) {
-      var url = _stripTags(match.group(1)!);
-      final uddg = Uri.tryParse(url)?.queryParameters['uddg'];
-      if (uddg != null && uddg.isNotEmpty) url = uddg;
-      out.add(<String, String>{
-        'url': url,
-        'title': _stripTags(match.group(2)!),
-        'snippet': _stripTags(match.group(3)!),
-      });
-      if (out.length >= 8) break;
-    }
-    return out;
-  }
+  /// 兼容旧调用：DuckDuckGo HTML 解析（现在委托 web_tools 的同一实现）。
+  static List<Map<String, String>> parseDuckDuckGo(String html) => <
+    Map<String, String>
+  >[
+    for (final hit in web.parseDuckDuckGo(html))
+      <String, String>{
+        'url': hit.url,
+        'title': hit.title,
+        'snippet': hit.snippet,
+      },
+  ];
 
-  static String _stripTags(String html) => html
-      .replaceAll(RegExp(r'<[^>]+>'), '')
-      .replaceAll('&amp;', '&')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#x27;', "'")
-      .replaceAll('&nbsp;', ' ')
-      .trim();
+  /// 软件命令（app_*）：与卡片 / CLI / headless 同一张 `AppCommands` 表。
+  Future<String> _runAppCommand(String name, Map<String, Object?> args) async {
+    final host = commands;
+    if (!allowCommands || host == null) {
+      throw McpToolError(
+        '软件命令未启用：需要可写启动 + agents.json 打开 allow_app_commands',
+      );
+    }
+    try {
+      final result = await AppCommands(host).run(name, args);
+      return jsonEncode(result.toJson());
+    } on AgentError catch (error) {
+      throw McpToolError(error.message);
+    }
+  }
 
   /// 把搜到/整理的文本存成材料文件，返回所在文件夹（可直接喂 plan_study）。
   Future<String> _saveMaterial(Map<String, Object?> args) async {
@@ -689,7 +700,18 @@ class McpServer {
       'update_block',
     },
     if (allowWeb) ...<String>{'web_search', 'save_material'},
+    if (_appToolsEnabled) ...AppCommands.names,
   };
+
+  bool get _appToolsEnabled => allowCommands && commands != null;
+
+  /// `app_*` 的描述符直接来自 `ToolRegistry`（与卡片/CLI 同源，不另写一份）。
+  static final List<Map<String, Object?>> _appDescriptors = <
+    Map<String, Object?>
+  >[
+    for (final spec in ToolRegistry.standard().specs)
+      if (spec.name.startsWith('app_')) spec.toDescriptor(),
+  ];
 
   Set<String> get _agentTools => <String>{
     ..._readToolNames,
@@ -785,22 +807,6 @@ class McpServer {
           'required': <String>['start_date'],
         },
       },
-    ],
-    if (allowWeb) ...<Map<String, Object?>>[
-      <String, Object?>{
-        'name': 'web_search',
-        'annotations': <String, Object?>{'readOnlyHint': true},
-        'description':
-            '联网搜索（DuckDuckGo，无 Key）：返回标题/直链/摘要最多 8 条。'
-            '需 Agent 设置开启「联网搜索」。',
-        'inputSchema': <String, Object?>{
-          'type': 'object',
-          'properties': <String, Object?>{
-            'query': <String, Object?>{'type': 'string'},
-          },
-          'required': <String>['query'],
-        },
-      },
       <String, Object?>{
         'name': 'update_block',
         'annotations': <String, Object?>{'readOnlyHint': false},
@@ -821,6 +827,24 @@ class McpServer {
           'required': <String>['entry_id', 'lang', 'json'],
         },
       },
+    ],
+    if (allowWeb) ...<Map<String, Object?>>[
+      <String, Object?>{
+        'name': 'web_search',
+        'annotations': <String, Object?>{'readOnlyHint': true},
+        'description':
+            '联网搜索（Bing RSS，DDG 兜底）：返回标题/直链/摘要，最多 20 条。'
+            'with_text=true 时附前 3 条正文。需 Agent 设置开启「联网搜索」。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'query': <String, Object?>{'type': 'string'},
+            'k': <String, Object?>{'type': 'integer', 'description': '1–20，默认 8'},
+            'with_text': <String, Object?>{'type': 'boolean'},
+          },
+          'required': <String>['query'],
+        },
+      },
       <String, Object?>{
         'name': 'save_material',
         'annotations': <String, Object?>{'readOnlyHint': false},
@@ -837,6 +861,7 @@ class McpServer {
         },
       },
     ],
+    if (_appToolsEnabled) ..._appDescriptors,
   ];
 
   static const List<Map<String, Object?>> _readDescriptors = <Map<String, Object?>>[

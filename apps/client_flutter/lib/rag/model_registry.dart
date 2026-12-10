@@ -49,6 +49,8 @@ class ModelProfile {
     this.apiKeyCipher = '',
     this.temperature = 0.3,
     this.numCtx = 0,
+    this.maxTokens = 0,
+    this.timeoutMs = 0,
   });
 
   final String id;
@@ -66,6 +68,12 @@ class ModelProfile {
   /// 0 = 用服务端默认。
   final int numCtx;
 
+  /// 单次补全的输出上限；0 = 用运行时默认（4096）。
+  final int maxTokens;
+
+  /// 单次请求超时；0 = 用运行时默认（180 秒）。
+  final int timeoutMs;
+
   bool get isCloud => provider == 'openai';
 
   ModelProfile copyWith({
@@ -76,6 +84,8 @@ class ModelProfile {
     String? apiKeyCipher,
     double? temperature,
     int? numCtx,
+    int? maxTokens,
+    int? timeoutMs,
   }) => ModelProfile(
     id: id,
     name: name ?? this.name,
@@ -85,6 +95,8 @@ class ModelProfile {
     apiKeyCipher: apiKeyCipher ?? this.apiKeyCipher,
     temperature: temperature ?? this.temperature,
     numCtx: numCtx ?? this.numCtx,
+    maxTokens: maxTokens ?? this.maxTokens,
+    timeoutMs: timeoutMs ?? this.timeoutMs,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -96,6 +108,8 @@ class ModelProfile {
     'api_key': apiKeyCipher,
     'temperature': temperature,
     'num_ctx': numCtx,
+    'max_tokens': maxTokens,
+    'timeout_ms': timeoutMs,
   };
 
   factory ModelProfile.fromJson(Map<String, Object?> json) => ModelProfile(
@@ -109,6 +123,8 @@ class ModelProfile {
         ? (json['temperature']! as num).toDouble()
         : 0.3,
     numCtx: json['num_ctx'] is int ? json['num_ctx']! as int : 0,
+    maxTokens: json['max_tokens'] is int ? json['max_tokens']! as int : 0,
+    timeoutMs: json['timeout_ms'] is int ? json['timeout_ms']! as int : 0,
   );
 
   String get summary =>

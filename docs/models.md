@@ -64,6 +64,55 @@
 4096；空正文且被截断时自动加大预算重发。**排期/切分/蒸馏这类结构化任务建议直接用非思考模型**，
 速度与稳定性都更好。
 
+## 统一运行时（v2.10.0）
+
+所有角色的非流式调用都走 `ModelRuntime.complete()`，参数只在一处生效：
+
+- `max_tokens`（profile 字段）→ 输入端输出上限；0 表示用默认 4096；
+- `timeout_ms` → 单次请求超时，0 表示 180 秒；
+- `temperature` / `num_ctx` 本地直接进 Ollama 选项，云端进请求体；
+- 云端一律带 `thinking:{"type":"disabled"}`，400 时自动摘掉重发（沿用 2.9.2 的修复）。
+
+### 降级链
+
+`models.json` 里新增 `roles_fallback`（角色 → 备用 profile）：
+
+- 主模型失败且错误不是 401/403 时，自动切一次备用；401/403 属于配置问题，**不降级**；
+- 备用是云端但没有可用 Key 时，直接跳过，不做无效请求；
+- 同一地址的本地备用仍走原有 Ollama `fallbackModel` 逻辑，不重复添加；
+- 每次尝试都记一条统计，备用那次的 `tag` 带 `(fallback:<profileId>)`。
+
+### 统计与健康
+
+```
+<数据目录>/model_stats.jsonl
+{"at":"...","role":"chat","profile":"p-18...","model":"hy4-flash",
+ "ms":1240,"ok":true,"chars_in":880,"chars_out":412,"tag":"ask"}
+```
+
+- 每次调用一行，追加写，写失败不影响主流程；
+- 设置页「模型健康度（近 7 天）」按「角色 / 配置」聚合，展示成功率、平均耗时、失败次数，
+  失败率超过 20% 标红；读最后 3000 行，文件大了也不会卡；
+- `app_status` 命令与 `/命令 status` 也会带上这份健康度摘要。
+
+### 探测
+
+设置页「测试」按钮不再只拉模型列表，而是真发一条 1 token 的 JSON 请求，能区分：
+
+| 结论 | 含义 |
+|---|---|
+| `ok` | 可用 |
+| `auth_failed` | Key 缺失/无效（401/403） |
+| `model_missing` | 地址或模型不存在（404） |
+| `unreachable` | 连不上/超时 |
+| `empty_content` | 返回空正文（思考型模型吃光预算） |
+| `json_unsupported` | 能用，但不保证 JSON 输出 |
+
+### 向量（embed）闭环
+
+`embed` 角色只接受本地 profile（云端返回 null），改动后立即重建 `ModelRuntime` 并触发
+`onEmbedChanged`；索引里记录 `embed_model` 与维度，不一致时检索会提示重建，不会静默混用两套向量。
+
 ## 后续
 
 - 第二步：分词 agent（文件夹 → 预览 → 新建库导入），用 `segment` 角色；

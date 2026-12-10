@@ -4,9 +4,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../agent/tool_registry.dart';
 import '../../data/models.dart';
+import '../../rag/agent_config.dart';
 import '../../rag/agent_loop.dart';
+import '../../rag/agent_run.dart';
 import '../../rag/model_registry.dart';
+import '../../rag/web_tools.dart';
 import '../../state/app_scope.dart';
 import '../../state/app_state.dart';
 import 'assistant_cards.dart';
@@ -34,6 +38,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
   List<AssistantMessage> _messages = <AssistantMessage>[];
   bool _busy = false;
   AppState? _state;
+  AgentCancelToken? _cancel;
 
   AppState get state => _state!;
 
@@ -57,6 +62,8 @@ class _AssistantPanelState extends State<AssistantPanel> {
 
   @override
   void dispose() {
+    // 关面板就取消工具循环：之前任务会在后台继续跑。
+    _cancel?.cancel();
     _input.dispose();
     _scroll.dispose();
     _escFocus.dispose();
@@ -87,6 +94,72 @@ class _AssistantPanelState extends State<AssistantPanel> {
         _scroll.jumpTo(_scroll.position.maxScrollExtent);
       }
     });
+  }
+
+  /// 卡片里的「下一步」：追加一张新卡片到对话流。
+  void _appendCard(Map<String, Object?> card) {
+    _add(AssistantMessage(role: 'card', card: card));
+  }
+
+  /// `/资料 <主题> [到 <目录>]`：找资料 → 预览 → 确认写入 → 可接着排计划。
+  Future<void> _startResearch(String raw) async {
+    var topic = raw.trim();
+    String? folder;
+    final match = RegExp(r'^(.*?)\s*(?:到|→)\s*(.+)$').firstMatch(topic);
+    if (match != null) {
+      topic = match.group(1)!.trim();
+      folder = match.group(2)!.trim().replaceAll('"', '');
+    }
+    if (topic.isEmpty) {
+      _add(
+        AssistantMessage(
+          role: 'assistant',
+          text: '用法：/资料 <主题> [到 <目录>]，例如 /资料 傅里叶变换 到 D:\\学习',
+        ),
+      );
+      return;
+    }
+    if (folder == null || folder.isEmpty) {
+      folder = await state.pickDirectory(title: '资料存到哪个目录');
+      if (folder == null || folder.isEmpty || !mounted) return;
+    }
+    if (!await _ensureExportRoot(folder) || !mounted) return;
+    _add(AssistantMessage(role: 'user', text: '/资料 $topic'));
+    _appendCard(<String, Object?>{
+      'type': 'research',
+      'topic': topic,
+      'folder': folder,
+      'status': 'running',
+      'k': 5,
+    });
+  }
+
+  /// 目录写入授权：已授权过就直接放行，否则问一次并记住。
+  Future<bool> _ensureExportRoot(String folder) async {
+    final config = state.agentConfig;
+    if (config.canExportTo(folder)) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('允许助手写入这个目录？'),
+        content: Text('$folder\n\n授权后助手才能把资料写进去；可随时在「设置」里移除。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('允许并记住'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return false;
+    state.setAgentConfig(
+      state.agentConfig.copyWith(allowFsExport: true).withExportRoot(folder),
+    );
+    return true;
   }
 
   void _switchSession(String id) {
@@ -132,10 +205,43 @@ class _AssistantPanelState extends State<AssistantPanel> {
     _add(AssistantMessage(role: 'user', text: '/问 $question'));
     setState(() => _busy = true);
     final sources = <Map<String, Object?>>[];
+    final registry = ToolRegistry.standard();
+    final config = state.agentConfig;
+    final cancel = AgentCancelToken();
+    _cancel = cancel;
+    final trace = AgentTrace();
+    final budget = AgentBudget(
+      maxSteps: config.maxSteps,
+      maxTokens: config.maxTokens,
+      maxMs: config.maxMs,
+    );
+    // 应用内循环先用这些；联网/导出类工具留给专门的卡片（2.11）。
+    const inApp = <String>{
+      'search_diary',
+      'get_entry',
+      'get_soul',
+      'web_search',
+      'app_search',
+      'app_reindex',
+      'app_daily',
+      'app_report',
+      'app_soul',
+      'app_skill',
+      'app_status',
+    };
+    final allowed = registry.allowedFor(config).intersection(inApp);
+    final appProtocol = allowed.any((name) => name.startsWith('app_'))
+        ? ' / app_search{"query","k"} / app_reindex{"force"} / app_daily{"force"}'
+              ' / app_report{"date"} / app_soul{"force"} / app_skill{} / app_status{}'
+        : '';
     try {
       final answer = await runAgentLoop(
         complete: (prompt) => state.completeForRole(ModelRole.chat, prompt),
         dispatch: (tool, args) async {
+          if (tool.startsWith('app_')) {
+            final result = await state.runAppCommand(tool, args);
+            return jsonEncode(result.toJson());
+          }
           switch (tool) {
             case 'search_diary':
               final hits = await state.ragSearch(
@@ -173,13 +279,41 @@ class _AssistantPanelState extends State<AssistantPanel> {
               });
             case 'get_soul':
               return state.soulMarkdown() ?? '（soul 未生成）';
+            case 'web_search':
+              final query = '${args['query'] ?? question}'.trim();
+              final hits = await searchWeb(
+                query,
+                k: (args['k'] is num) ? (args['k']! as num).toInt() : 5,
+              );
+              return jsonEncode(<String, Object?>{
+                'results': <Object?>[for (final hit in hits) hit.toJson()],
+              });
             default:
               return jsonEncode(<String, Object?>{'error': '未知工具'});
           }
         },
-        allowedTools: const <String>{'search_diary', 'get_entry', 'get_soul'},
+        allowedTools: allowed,
         question: question,
-        maxSteps: state.agentConfig.maxSteps,
+        maxSteps: config.maxSteps,
+        extraToolsProtocol: appProtocol,
+        validate: registry.validate,
+        cancel: cancel,
+        budget: budget,
+        onStep: trace.add,
+      );
+      state.appendAgentRun(
+        AgentRun(
+          kind: 'ask',
+          startedAt: trace.startedAt,
+          steps: trace.steps.length,
+          ok: true,
+          message: '回答 ${answer.length} 字',
+          traceId: trace.traceId,
+          tools: trace.toolsUsed,
+          stepsDetail: <Map<String, Object?>>[
+            for (final step in trace.steps) step.toJson(),
+          ],
+        ),
       );
       if (!mounted) return;
       _add(
@@ -189,12 +323,83 @@ class _AssistantPanelState extends State<AssistantPanel> {
             'type': 'answer',
             'text': answer,
             'sources': sources,
+            if (trace.steps.isNotEmpty) 'trace': trace.summary,
           },
         ),
       );
+    } on AgentError catch (error) {
+      state.appendAgentRun(
+        AgentRun(
+          kind: 'ask',
+          startedAt: trace.startedAt,
+          steps: trace.steps.length,
+          ok: false,
+          message: error.message,
+          traceId: trace.traceId,
+          tools: trace.toolsUsed,
+          errorCode: error.code,
+          stepsDetail: <Map<String, Object?>>[
+            for (final step in trace.steps) step.toJson(),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      _add(AssistantMessage(role: 'assistant', text: '搜问失败：${error.message}'));
     } on Object catch (error) {
       if (!mounted) return;
       _add(AssistantMessage(role: 'assistant', text: '搜问失败：$error'));
+    } finally {
+      if (identical(_cancel, cancel)) _cancel = null;
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// `/命令 <name> [参数]`：直接跑软件命令（与 CLI / MCP 同源）。
+  Future<void> _runAppCommand(String raw) async {
+    final parts = raw.trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty || parts.first.isEmpty) {
+      _add(AssistantMessage(role: 'assistant', text: '用法：/命令 reindex|daily|report|soul|skill|status|search <词>'));
+      return;
+    }
+    var name = parts.first;
+    if (!name.startsWith('app_')) name = 'app_$name';
+    final args = <String, Object?>{};
+    final rest = parts.skip(1).join(' ').trim();
+    if (name == 'app_search') {
+      if (rest.isEmpty) {
+        _add(AssistantMessage(role: 'assistant', text: '用法：/命令 search <关键词>'));
+        return;
+      }
+      args['query'] = rest;
+    } else if (name == 'app_report' && rest.isNotEmpty) {
+      args['date'] = rest;
+    }
+    _add(AssistantMessage(role: 'user', text: '/命令 ${parts.join(' ')}'));
+    setState(() => _busy = true);
+    try {
+      final result = await state.runAppCommand(name, args);
+      if (!mounted) return;
+      final data = result.data;
+      final extra = <String>[
+        if (data['chunks'] != null) '切片 ${data['chunks']}',
+        if (data['embed_model'] != null && '${data['embed_model']}'.isNotEmpty)
+          '向量 ${data['embed_model']}',
+        if (data['summarized'] != null) '摘要 ${data['summarized']} 篇',
+        if (data['failed'] is int && (data['failed']! as int) > 0)
+          '失败 ${data['failed']} 篇',
+      ];
+      _add(
+        AssistantMessage(
+          role: 'assistant',
+          text: '${result.summary}${extra.isEmpty ? '' : '\n${extra.join(' · ')}'}',
+        ),
+      );
+    } on AgentError catch (error) {
+      if (!mounted) return;
+      _add(AssistantMessage(role: 'assistant', text: '${error.message}（${error.code}）'));
+    } on Object catch (error) {
+      if (!mounted) return;
+      _add(AssistantMessage(role: 'assistant', text: '命令失败：$error'));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -236,12 +441,47 @@ class _AssistantPanelState extends State<AssistantPanel> {
     );
   }
 
+  Future<void> _pickTopicThenResearch() async {
+    final controller = TextEditingController();
+    final topic = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('找什么资料？'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '例如：傅里叶变换 直观理解',
+          ),
+          onSubmitted: (value) =>
+              Navigator.of(dialogContext).pop(value.trim()),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
+            child: const Text('开始找'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (topic == null || topic.isEmpty || !mounted) return;
+    await _startResearch(topic);
+  }
+
   void _onChip(String label) {
     switch (label) {
       case '切分':
         _pickFolderThenCard('segment');
       case '计划':
         _pickFolderThenCard('plan');
+      case '资料':
+        _pickTopicThenResearch();
       case '蒸馏':
         _add(
           AssistantMessage(
@@ -274,6 +514,10 @@ class _AssistantPanelState extends State<AssistantPanel> {
     }
     if (text == '/设置') {
       _onChip('设置');
+      return;
+    }
+    if (text.startsWith('/资料')) {
+      _startResearch(text.substring(3).trim());
       return;
     }
     if (text.startsWith('/切分') || text.startsWith('/计划')) {
@@ -318,6 +562,8 @@ class _AssistantPanelState extends State<AssistantPanel> {
     _input.clear();
     if (text.startsWith('/问 ')) {
       _sendRag(text.substring(4).trim());
+    } else if (text.startsWith('/命令')) {
+      _runAppCommand(text.length > 4 ? text.substring(4) : '');
     } else if (text.startsWith('/')) {
       _runCommand(text);
     } else {
@@ -418,6 +664,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
                           state: state,
                           message: message,
                           onUpdate: (payload) => _updateCard(index, payload),
+                          onAppendCard: _appendCard,
                         );
                       }
                       final isUser = message.role == 'user';
@@ -450,7 +697,14 @@ class _AssistantPanelState extends State<AssistantPanel> {
               spacing: 6,
               runSpacing: 4,
               children: <Widget>[
-                for (final label in <String>['切分', '计划', '蒸馏', '搜问', '设置'])
+                for (final label in <String>[
+                  '切分',
+                  '资料',
+                  '计划',
+                  '蒸馏',
+                  '搜问',
+                  '设置',
+                ])
                   ActionChip(
                     label: Text(label),
                     onPressed: _busy ? null : () => _onChip(label),
@@ -469,7 +723,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
                     maxLines: 4,
                     decoration: const InputDecoration(
                       isDense: true,
-                      hintText: '聊天 / /问 检索问答',
+                      hintText: '聊天 / /问 检索问答 / /资料 找资料',
                       border: OutlineInputBorder(),
                     ),
                     onSubmitted: (_) => _submit(),

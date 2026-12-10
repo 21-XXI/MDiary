@@ -12,6 +12,7 @@ import '../core/clipboard_image.dart';
 import '../core/ids.dart';
 import '../core/system_open.dart';
 import '../core/emoji.dart';
+import '../agent/app_commands.dart';
 import '../rag/answer.dart';
 import '../rag/agent_config.dart';
 import '../rag/chat.dart';
@@ -20,6 +21,7 @@ import '../rag/cloud_client.dart';
 import '../rag/embedder.dart';
 import '../rag/memory_chat.dart';
 import '../rag/model_registry.dart';
+import '../rag/model_runtime.dart';
 import '../rag/rag_chat_store.dart';
 import '../rag/rag_settings.dart';
 import '../rag/rag_service.dart';
@@ -227,6 +229,17 @@ class AppState extends ChangeNotifier implements LibraryHost {
   String get agentRunsPath => ragController.agentRunsPath;
   List<AgentRun> loadAgentRuns() => ragController.loadAgentRuns();
   void clearAgentRuns() => ragController.clearAgentRuns();
+  void appendAgentRun(AgentRun run) => ragController.appendAgentRun(run);
+
+  /// 软件命令（与 tool/*.dart、MCP `app_*` 同一实现）。
+  AppCommands get appCommands => AppCommands(ragController);
+  Future<AppCommandResult> runAppCommand(
+    String name, [
+    Map<String, Object?> args = const <String, Object?>{},
+  ]) => appCommands.run(name, args);
+
+  /// 近 7 天各角色模型健康度（设置卡片/自检用）。
+  List<ModelHealth> get modelHealth => models.modelHealth();
   String get memoryChatPath => ragController.memoryChatPath;
   List<MemoryMessage> loadMemoryChat() => ragController.loadMemoryChat();
   static const String memoryModelPreset = RagController.memoryModelPreset;

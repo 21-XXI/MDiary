@@ -1,34 +1,72 @@
-# Agent 设置（v2.7.1）
+# Agent 设置与工具权限（v2.10.0）
 
-> 管的是内置的两个 agent：分词导入、记忆对话。配置存 `<数据目录>/agents.json`，日志按库存。
+> 管的是内置助手（左栏「助手」面板）、MCP server 与 headless CLI。
+> 配置存 `<数据目录>/agents.json`，运行日志按库写在 `<库>/agent/runs.jsonl`。
 
-## 配置
+## 配置项
 
 | 项 | 说明 | 默认 |
 |---|---|---|
-| 步数上限 | 分词解析失败重试次数；记忆对话固定 1 步 | 3（1–10） |
-| 读取 skill | 允许记忆对话读蒸馏 skill | 开 |
-| 检索日记 | 预留（当前记忆只用 skill） | 关 |
+| 步数上限 | 工具循环最多几步（1–12） | 6 |
+| 字数预算 | 提示词 + 模型输出累计上限（字符 / 1.6 折算 token） | 30000 |
+| 时长预算 | 单次任务最长耗时 | 180 秒 |
+| 检索日记 | 允许 `search_diary` / `get_entry` / `get_soul` | 开 |
+| 写入日记 | 允许写库类工具（当前仅 MCP `--allow-write` 用） | 关 |
+| 联网搜索 | 允许 `web_search`（Bing RSS） | 关 |
+| 软件命令 | 允许 `app_*`（重建索引 / 日报 / soul / 自检…） | 关 |
+| 允许导出到磁盘 | 允许把资料写进「导出目录」 | 关 |
+| 导出目录 | 授权过的绝对目录列表，子目录继承授权 | 空 |
+| 写前确认 | 有副作用的卡片先预览再执行 | 开 |
 | 记录运行日志 | 写 `<库>/agent/runs.jsonl` | 开 |
 
-> v2.8.3 起分词相关开关（读取文件夹 / 新建库 / 写入日记）移出设置页：
-> 分词不再受 Agent 权限拦截，后端校验保留、默认放行。
+破坏性工具（`save_material`、分词/排期这类建库操作）**永不进自由工具循环**，
+只能从卡片显式触发，这是硬编码规则，不是开关。
 
-权限关闭后，对应操作直接报错（不会偷偷跳过）。
+## 工具表（`ToolRegistry.standard()`）
+
+| 工具 | 权限域 | 作用 |
+|---|---|---|
+| `search_diary` | read_diary | 混合检索日记与附件 |
+| `get_entry` | read_diary | 取单篇全文 |
+| `get_soul` | read_diary | 读 soul.md |
+| `web_search` | web | Bing RSS 搜索（DDG 兜底） |
+| `save_material` | fs_export | 写材料到授权目录（破坏性，不进循环） |
+| `app_search` | read_diary | 软件检索命令 |
+| `app_reindex` / `app_daily` / `app_report` / `app_soul` | app_commands | 幂等的后台命令 |
+| `app_skill` / `app_status` | app_commands | 预览 skill / 自检 |
+
+同一张表给三处用：应用内助手（`/问` 的工具循环）、MCP `tools/list`
+（开启 `allow_app_commands` 时）、`--run-command` headless。
+
+## 目录授权
+
+- 首次往某个目录写资料时弹一次确认，勾「允许并记住」后写入 `agents.json` 的 `export_roots`；
+- 判定用「规范化路径 + 是否在其下」，`..` 穿越和同前缀兄弟目录（`D:\学习\数学系`）都会被拒；
+- 设置页可随时移除某个目录，移除后该目录立刻写不进去。
 
 ## 运行日志
 
 ```
 <库>/agent/runs.jsonl
-{"kind":"segment","at":"...","steps":2,"ok":true,"message":"切出 5 天"}
+{"kind":"ask","at":"...","steps":2,"ok":true,"message":"回答 412 字",
+ "trace_id":"t-...","tools":"search_diary","model":"hy4-flash","error_code":"E_BUDGET"}
 ```
 
-- `segment`：分词（steps = 实际模型调用次数）；
-- `memory`：记忆对话（steps = 1）；
-- 页面里倒序显示最近 100 条，可一键清空。
+- `trace_id` 串起同一次任务的每一步；`steps_detail` 里有工具名、参数摘要（截 120 字）、耗时；
+- 不记录 prompt、日记正文与材料全文，只记摘要与字符数。
+
+## Headless
+
+```
+MDiary.exe --run-command reindex [--force] [--json]
+MDiary.exe --run-command search --query 杭州 --k 8
+```
+
+结果同时写 `<数据目录>/agent/cmd-<时间戳>.json`，退出码 0 成功 / 1 失败 / 2 参数错误；
+不带参数时行为和以前完全一样（正常拉起窗口）。
 
 ## 限制
 
-- 不是通用工具循环：分词/记忆各是一条固定链路；
-- 日志不记录 prompt / 日记正文（只记结果摘要）；
-- 权限只作用于内置 agent，不影响 RAG 问答。
+- 自然语言不会自动跑管线（重建索引、排计划这类写操作必须显式命令或点卡片）；
+- 应用内 `/问` 的联网工具要手动打开「联网搜索」才会出现在允许列表里；
+- 权限只作用于内置 agent 与 MCP，不影响设置页里的整库导出。

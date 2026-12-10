@@ -90,14 +90,17 @@ class OllamaSummarizer implements Summarizer {
     this.timeout = const Duration(minutes: 3),
     this.maxBodyChars = 20000,
     this.numCtx = 0,
+    this.maxTokens = 0,
     this.fallbackModel,
   });
-
   final String baseUrl;
   final String model;
   final Duration timeout;
   final int maxBodyChars;
   final int numCtx;
+
+  /// 0 = 不限制（`num_predict` 不传）；来自 profile.max_tokens。
+  final int maxTokens;
 
   /// 主模型瞬时失败重试耗尽后的备用模型（同地址本地模型）。
   final String? fallbackModel;
@@ -267,6 +270,7 @@ class OllamaSummarizer implements Summarizer {
           'options': <String, Object>{
             'temperature': temperature,
             'num_ctx': effectiveCtx,
+            if (maxTokens > 0) 'num_predict': maxTokens,
           },
           'messages': <Map<String, String>>[
             <String, String>{'role': 'user', 'content': prompt},

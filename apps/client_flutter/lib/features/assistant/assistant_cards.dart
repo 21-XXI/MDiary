@@ -1,6 +1,8 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../../agent/research.dart';
 import '../../rag/diary_segmenter.dart';
 import '../../rag/model_registry.dart';
 import '../../rag/study_planner.dart';
@@ -8,19 +10,24 @@ import '../../state/app_state.dart';
 import 'assistant_store.dart';
 
 typedef CardUpdate = void Function(Map<String, Object?> payload);
+typedef CardAppend = void Function(Map<String, Object?> card);
 
-/// 工具卡片分发：import / distill / settings / answer。
+/// 工具卡片分发：import / research / distill / settings / answer。
 class AssistantCard extends StatelessWidget {
   const AssistantCard({
     super.key,
     required this.state,
     required this.message,
     required this.onUpdate,
+    this.onAppendCard,
   });
 
   final AppState state;
   final AssistantMessage message;
   final CardUpdate onUpdate;
+
+  /// 卡片里「下一步」用：往对话流追加一张新卡片（如资料写完 → 排期）。
+  final CardAppend? onAppendCard;
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +35,13 @@ class AssistantCard extends StatelessWidget {
     switch (card['type']) {
       case 'import':
         return ImportCard(state: state, payload: card, onUpdate: onUpdate);
+      case 'research':
+        return ResearchCard(
+          state: state,
+          payload: card,
+          onUpdate: onUpdate,
+          onAppendCard: onAppendCard,
+        );
       case 'distill':
         return DistillCard(state: state, payload: card, onUpdate: onUpdate);
       case 'settings':
@@ -589,6 +603,70 @@ class SettingsCard extends StatelessWidget {
                   state.setAgentConfig(config.copyWith(logEnabled: v)),
               title: const Text('运行日志'),
             ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              value: config.allowAppCommands,
+              onChanged: (v) =>
+                  state.setAgentConfig(config.copyWith(allowAppCommands: v)),
+              title: const Text('软件命令（检索/日报/灵魂/状态）'),
+              subtitle: const Text(
+                '与 CLI、MCP 同一套命令：app_search / app_reindex / app_daily / '
+                'app_report / app_soul / app_skill / app_status',
+                style: TextStyle(fontSize: 11),
+              ),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              value: config.allowFsExport,
+              onChanged: (v) =>
+                  state.setAgentConfig(config.copyWith(allowFsExport: v)),
+              title: const Text('允许导出到磁盘'),
+              subtitle: const Text(
+                '只在下面列出的目录里写文件',
+                style: TextStyle(fontSize: 11),
+              ),
+            ),
+            if (config.allowFsExport) ...<Widget>[
+              for (final root in config.exportRoots)
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.folder_outlined, size: 16),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        root,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '移除',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.close, size: 16),
+                      onPressed: () => state.setAgentConfig(
+                        config.withoutExportRoot(root),
+                      ),
+                    ),
+                  ],
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () async {
+                    final picked = await FilePicker.getDirectoryPath();
+                    if (picked == null || picked.trim().isEmpty) return;
+                    state.setAgentConfig(
+                      config.withExportRoot(picked.trim()),
+                    );
+                  },
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('添加导出目录'),
+                ),
+              ),
+            ],
             Row(
               children: <Widget>[
                 Text('步数上限', style: theme.textTheme.labelSmall),
@@ -596,8 +674,8 @@ class SettingsCard extends StatelessWidget {
                   child: Slider(
                     value: config.maxSteps.toDouble(),
                     min: 1,
-                    max: 10,
-                    divisions: 9,
+                    max: 12,
+                    divisions: 11,
                     label: '${config.maxSteps}',
                     onChanged: (v) => state.setAgentConfig(
                       config.copyWith(maxSteps: v.round()),
@@ -652,6 +730,265 @@ class AnswerCard extends StatelessWidget {
                     ),
                 ],
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+
+/// 「找资料」卡片：搜索/抓正文（running）→ 预览（先看后写）→ 写入 → 可接着排期。
+///
+/// 目录授权在面板里就做掉；这里再校验一次，越权直接拒绝，绝不落盘。
+class ResearchCard extends StatefulWidget {
+  const ResearchCard({
+    super.key,
+    required this.state,
+    required this.payload,
+    required this.onUpdate,
+    this.onAppendCard,
+  });
+
+  final AppState state;
+  final Map<String, Object?> payload;
+  final CardUpdate onUpdate;
+  final CardAppend? onAppendCard;
+
+  @override
+  State<ResearchCard> createState() => _ResearchCardState();
+}
+
+class _ResearchCardState extends State<ResearchCard> {
+  bool _started = false;
+  final ResearchService _service = ResearchService();
+
+  String get _folder => '${widget.payload['folder'] ?? ''}';
+
+  List<MaterialDraft> _drafts() {
+    final raw = widget.payload['drafts'];
+    if (raw is! List) return const <MaterialDraft>[];
+    return <MaterialDraft>[
+      for (final item in raw)
+        if (item is Map)
+          MaterialDraft.fromJson(Map<String, Object?>.from(item)),
+    ];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.payload['status'] == 'running') _collect();
+  }
+
+  Future<void> _collect() async {
+    if (_started) return;
+    _started = true;
+    final topic = '${widget.payload['topic'] ?? ''}'.trim();
+    try {
+      final drafts = await _service.collect(
+        topic,
+        k: widget.payload['k'] is num
+            ? (widget.payload['k']! as num).toInt()
+            : 5,
+      );
+      widget.onUpdate(<String, Object?>{
+        ...widget.payload,
+        'status': 'preview',
+        'drafts': <Object?>[for (final draft in drafts) draft.toJson()],
+      });
+    } on Object catch (error) {
+      widget.onUpdate(<String, Object?>{
+        ...widget.payload,
+        'status': 'error',
+        'error': '$error',
+      });
+    }
+  }
+
+  Future<void> _write() async {
+    final drafts = _drafts();
+    if (drafts.isEmpty) return;
+    if (!widget.state.agentConfig.canExportTo(_folder)) {
+      widget.onUpdate(<String, Object?>{
+        ...widget.payload,
+        'status': 'error',
+        'error': '目录未授权：$_folder（到「设置」里添加导出目录后再试）',
+      });
+      return;
+    }
+    widget.onUpdate(<String, Object?>{...widget.payload, 'status': 'writing'});
+    try {
+      final files = await _service.write(drafts, _folder);
+      widget.onUpdate(<String, Object?>{
+        ...widget.payload,
+        'status': 'written',
+        'files': files,
+      });
+    } on Object catch (error) {
+      widget.onUpdate(<String, Object?>{
+        ...widget.payload,
+        'status': 'error',
+        'error': '写入失败：$error',
+      });
+    }
+  }
+
+  void _cancel() {
+    widget.onUpdate(<String, Object?>{
+      ...widget.payload,
+      'status': 'cancelled',
+      'files': const <String>[],
+    });
+  }
+
+  void _plan() {
+    widget.onAppendCard?.call(<String, Object?>{
+      'type': 'import',
+      'mode': 'plan',
+      'folder': _folder,
+      'days': 7,
+      'hours': 2,
+      'start': DateTime.now().toIso8601String(),
+      'status': 'running',
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final status = '${widget.payload['status'] ?? ''}';
+    final drafts = _drafts();
+    final files = widget.payload['files'] is List
+        ? (widget.payload['files']! as List).whereType<String>().toList()
+        : const <String>[];
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.travel_explore, size: 16, color: theme.colorScheme.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '找资料 · ${widget.payload['topic'] ?? ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ),
+                Text(status, style: theme.textTheme.labelSmall),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              _folder,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall,
+            ),
+            if (status == 'running' || status == 'writing') ...<Widget>[
+              const SizedBox(height: 6),
+              const LinearProgressIndicator(minHeight: 2),
+              const SizedBox(height: 4),
+              Text(
+                status == 'running' ? '正在搜索并抓正文……' : '正在写入……',
+                style: theme.textTheme.labelSmall,
+              ),
+            ],
+            if (status == 'preview') ...<Widget>[
+              const SizedBox(height: 6),
+              for (final draft in drafts)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        '${draft.fileName} · ${draft.chars} 字',
+                        style: theme.textTheme.labelMedium,
+                      ),
+                      if (draft.note.isNotEmpty)
+                        Text(
+                          draft.note,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 2),
+              Text(
+                '确认前不会写盘；共 ${drafts.length} 篇',
+                style: theme.textTheme.labelSmall,
+              ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  TextButton(onPressed: _cancel, child: const Text('取消')),
+                  const SizedBox(width: 4),
+                  FilledButton(
+                    onPressed: _write,
+                    child: Text('写入 ${drafts.length} 篇'),
+                  ),
+                ],
+              ),
+            ],
+            if (status == 'written') ...<Widget>[
+              const SizedBox(height: 4),
+              for (final file in files.take(8))
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.check_circle_outline, size: 14),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        p.basename(file),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall,
+                      ),
+                    ),
+                  ],
+                ),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: <Widget>[
+                  TextButton(onPressed: _plan, child: const Text('接着排 7 天计划')),
+                ],
+              ),
+            ],
+            if (status == 'error') ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                '${widget.payload['error']}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () {
+                    _started = false;
+                    widget.onUpdate(<String, Object?>{
+                      ...widget.payload,
+                      'status': 'running',
+                      'error': null,
+                    });
+                    _collect();
+                  },
+                  child: const Text('重试'),
+                ),
+              ),
+            ],
+            if (status == 'cancelled')
+              Text('已取消（没有写盘）', style: theme.textTheme.labelSmall),
           ],
         ),
       ),

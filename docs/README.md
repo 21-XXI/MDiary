@@ -1,7 +1,7 @@
 # MDiary 开发文档地图
 
-> 当前版本：**v2.8.2+**（HEAD 含两个未发布提交）。本文件是 docs/ 的入口：
-> 先读哪份、每份管什么、哪些已过时，都在这里。更新：2026-11-30。
+> 当前版本：**v2.10.0**（已出包）。本文件是 docs/ 的入口：
+> 先读哪份、每份管什么、哪些已过时，都在这里。更新：2026-12-10。
 
 ## 1. 新开发者阅读路线
 
@@ -28,8 +28,8 @@
 | 文档 | 内容 | 时效 |
 |---|---|---|
 | `rag.md` | 索引库结构、切片规则、增量指纹、混合检索（RRF）、CLI 用法 | ✅ 现行（2026-11-30 头部对齐 v2.8.2） |
-| `models.md` | 统一模型管理：models.json、五角色、迁移、DPAPI | ✅ 现行（v2.7） |
-| `agent.md` | 内置 agent 权限（agents.json）、运行日志、固定链路边界 | ✅ 现行（v2.7.1） |
+| `models.md` | 统一模型管理：models.json、六角色、迁移、DPAPI；**v2.10 增补统一运行时 / 降级链 / 统计 / 探测 / 向量闭环** | ✅ 现行（v2.10） |
+| `agent.md` | 助手 Agent：工具注册表、权限域、预算/取消/追踪、目录授权、软件命令、headless | ✅ 现行（v2.10.0 重写） |
 | `agent-integration.md` | skill 装进外部 agent（DSH/Claude）、CLI 工具面、**MCP server（§6，已实现）** | ✅ 现行 |
 | `memory.md` | 记忆对话：skill 人设、chat.jsonl、提示词规则 | ✅ 现行（2026-11-30 补 v2.8.2 预设选择/无 skill 回退） |
 | `skill.md` | 蒸馏：输入/产物/提示词要点 | ✅ 现行（2026-11-30 补 v2.8 预览→确认、统一模型管理） |
@@ -56,6 +56,7 @@
 |---|---|
 | `_archive/acceptance-v1.1.md` / `_archive/acceptance-v2.0.md` | 历史版本手工验收清单（已归档） |
 | `manual-test-v2.8.md` | v2.8 手工测试清单（**当前回归基线**） |
+| `acceptance-v2.10.0.md` | v2.10.0 人工验收清单：A 组 harness / B 组找资料 / C 组模型层 / D 组 MCP+headless / E 组回归 |
 | `_archive/delivery-v1.0.md` | v1.0 交付记录（已归档） |
 | `release-notes-v1.0 … v2.8.2.md`（16 份） | 逐版发布说明：改动 / 验证数据 / 已知限制。**查「某功能哪版做的、当时怎么验证的」首选这里** |
 | `reviews/` | 每个功能/发布提交的审查留档（范围/改动/问题/风险/验证/回滚） |
@@ -81,7 +82,11 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 
 ## 6. 当前状态与开发方向（2026-11-30 评估）
 
-**状态**：v2.9.0 已出包并覆盖安装 C:\MDiary（2026-12-09）：学习计划 diary-planner skill +
+**状态**：v2.10.0 已出包（2026-12-10）：助手 harness（工具注册表 / 权限域 / 预算取消追踪 /
+目录授权 / 软件命令 / headless）+ 找资料闭环（Bing RSS → 抓正文 → 预览写入 → 排计划）
++ 模型统一运行时（降级链 / 探测 / 统计 / 健康度 / 向量闭环）。**未覆盖安装 C:\MDiary**，
+GUI 冒烟因会话环境限制未跑，按 `acceptance-v2.10.0.md` 人工过一遍。
+v2.9.0 已出包并覆盖安装 C:\MDiary（2026-12-09）：学习计划 diary-planner skill +
 MD 引擎扩展（三级架构三栏 UI / `mdiary-*` 交互模块 / wiki 互链嵌入反链 / 500MB 可配流式入库）
 + Agent 助手右抽屉（单对话流+工具卡片+多会话+slash 命令，旧导航四路由删除）。
 v2.8.6：AI 问题清单 P0–P3；v2.8.5：技术债清偿。v1.1 backlog A/B 组已清；

@@ -3,7 +3,9 @@ import 'package:flutter/foundation.dart';
 import '../core/secret_store.dart';
 import '../rag/answer.dart';
 import '../rag/cloud_client.dart';
+import '../rag/embedder.dart';
 import '../rag/model_registry.dart';
+import '../rag/model_runtime.dart';
 import '../rag/rag_settings.dart';
 import '../rag/summarizer.dart';
 
@@ -26,6 +28,7 @@ class ModelSettingsController extends ChangeNotifier {
       _modelRegistry = ModelRegistry.migration(_ragSettings);
       _modelRegistryStore.save(_modelRegistry);
     }
+    _rebuildRuntime();
   }
 
   final RagSettingsStore _ragSettingsStore;
@@ -39,13 +42,27 @@ class ModelSettingsController extends ChangeNotifier {
   final Answerer? answererOverride;
 
   late RagSettings _ragSettings;
-  ModelRegistry _modelRegistry = const ModelRegistry();
+  late ModelRegistry _modelRegistry;
+  late ModelRuntime _runtime;
 
   RagSettings get ragSettings => _ragSettings;
   ModelRegistry get modelRegistry => _modelRegistry;
   String? get modelsPath => _modelRegistryStore.path;
 
+  /// 统一运行时：角色参数、降级、统计、探测都在这一层。
+  ModelRuntime get runtime => _runtime;
+
   ModelProfile? profileFor(ModelRole role) => _modelRegistry.profileFor(role);
+
+  void _rebuildRuntime() {
+    _runtime = ModelRuntime(
+      registry: _modelRegistry,
+      settings: _ragSettings,
+      decrypt: SecretStore.unprotect,
+    );
+  }
+
+  List<ModelHealth> modelHealth({int days = 7}) => _runtime.health(days: days);
 
   /// 备用模型名：仅同地址的本地 profile 生效（云端/跨地址不回退）。
   String? _fallbackModelFor(ModelRole role, ModelProfile primary) {
@@ -62,6 +79,7 @@ class ModelSettingsController extends ChangeNotifier {
   void saveModelRegistry(ModelRegistry next) {
     _modelRegistry = next;
     _modelRegistryStore.save(next);
+    _rebuildRuntime();
     // 向量模型可能变了：通知宿主关闭旧索引连接，下次检索重建。
     onEmbedChanged?.call();
     notifyListeners();
@@ -85,89 +103,35 @@ class ModelSettingsController extends ChangeNotifier {
         next.baseUrl != _ragSettings.baseUrl;
     _ragSettings = next;
     _ragSettingsStore.save(next);
+    _rebuildRuntime();
     if (embedChanged) onEmbedChanged?.call();
     notifyListeners();
   }
 
   /// 测试某个模型配置是否可用；成功返回 null。
+  /// v2.10：真探测（列表 + 1 token 补全 + JSON），能区分 Key/模型/空正文。
   Future<String?> testModelProfile(ModelProfile profile) async {
-    if (!profile.isCloud) {
-      final models = await listOllamaModels(baseUrl: profile.baseUrl);
-      final found = models.any(
-        (name) => name == profile.model || name.startsWith('${profile.model}:'),
-      );
-      return found ? null : '没有找到模型 ${profile.model}';
-    }
-    final key = SecretStore.unprotect(profile.apiKeyCipher);
-    if (key == null || key.trim().isEmpty) return '还没有配置 API Key';
-    final available = await CloudAnswerer(
-      CloudConfig(
-        baseUrl: profile.baseUrl,
-        model: profile.model,
-        apiKey: key.trim(),
-        temperature: profile.temperature,
-      ),
-    ).isAvailable();
-    return available ? null : '连不上 ${profile.baseUrl} 或 Key 无效';
+    final probe = await _runtime.probe(profile);
+    return probe.ok ? null : probe.message;
+  }
+
+  /// 向量角色可用的 embedder；未配置或选了云端（默认禁止）时返回 null。
+  Embedder? get roleEmbedder {
+    final profile = _modelRegistry.profileFor(ModelRole.embed);
+    if (profile == null || profile.isCloud) return null;
+    return OllamaEmbedder(model: profile.model, baseUrl: profile.baseUrl);
   }
 
   /// 用某个角色的模型做一次非流式补全（分词 / 记忆对话等）。
-  Future<String> completeForRole(ModelRole role, String prompt) async {
-    final profile = _modelRegistry.profileFor(role);
-    if (profile != null) {
-      if (profile.isCloud) {
-        final key = SecretStore.unprotect(profile.apiKeyCipher);
-        if (key != null && key.isNotEmpty) {
-          return CloudCompleter(
-            CloudConfig(
-              baseUrl: profile.baseUrl,
-              model: profile.model,
-              apiKey: key,
-            ),
-          ).complete(prompt);
-        }
-      } else {
-        return OllamaAnswerer(
-          model: profile.model,
-          baseUrl: profile.baseUrl,
-          fallbackModel: _fallbackModelFor(role, profile),
-        ).complete(prompt);
-      }
-    }
-    return OllamaAnswerer(
-      model: _ragSettings.generateModel,
-      baseUrl: _ragSettings.baseUrl,
-    ).complete(prompt);
-  }
+  Future<String> completeForRole(
+    ModelRole role,
+    String prompt, {
+    bool json = false,
+  }) => _runtime.complete(role, prompt, json: json, tag: 'role');
 
-  /// 按角色流式补全；与 completeForRole 同一套 profile 回退链。
-  Stream<String> streamForRole(ModelRole role, String prompt) {
-    final profile = _modelRegistry.profileFor(role);
-    if (profile != null) {
-      if (profile.isCloud) {
-        final key = SecretStore.unprotect(profile.apiKeyCipher);
-        if (key != null && key.isNotEmpty) {
-          return CloudAnswerer(
-            CloudConfig(
-              baseUrl: profile.baseUrl,
-              model: profile.model,
-              apiKey: key,
-            ),
-          ).streamPrompt(prompt);
-        }
-      } else {
-        return OllamaAnswerer(
-          model: profile.model,
-          baseUrl: profile.baseUrl,
-          fallbackModel: _fallbackModelFor(role, profile),
-        ).streamPrompt(prompt);
-      }
-    }
-    return OllamaAnswerer(
-      model: _ragSettings.generateModel,
-      baseUrl: _ragSettings.baseUrl,
-    ).streamPrompt(prompt);
-  }
+  /// 按角色流式补全；与 completeForRole 同一套 profile/参数/降级。
+  Stream<String> streamForRole(ModelRole role, String prompt) =>
+      _runtime.stream(role, prompt, tag: 'role');
 
   /// 当前云端的配置（优先「模型」里的云端配置）。
   ModelProfile? get cloudProfile {
@@ -247,6 +211,7 @@ class ModelSettingsController extends ChangeNotifier {
               baseUrl: profile.baseUrl,
               model: profile.model,
               apiKey: key,
+              temperature: profile.temperature,
             ),
           );
         }
@@ -254,6 +219,8 @@ class ModelSettingsController extends ChangeNotifier {
         return OllamaSummarizer(
           model: profile.model,
           baseUrl: profile.baseUrl,
+          numCtx: profile.numCtx,
+          maxTokens: profile.maxTokens,
           fallbackModel: _fallbackModelFor(ModelRole.generate, profile),
         );
       }

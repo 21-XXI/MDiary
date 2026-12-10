@@ -16,6 +16,7 @@ import 'package:mdiary/data/markdown_io.dart';
 import 'package:mdiary/data/meta_repository.dart';
 import 'package:mdiary/features/assistant/assistant_store.dart';
 import 'package:mdiary/rag/agent_loop.dart';
+import 'package:mdiary/rag/agent_run.dart';
 import 'package:mdiary/features/home_page.dart';
 import 'package:mdiary/state/app_scope.dart';
 import 'package:mdiary/state/app_state.dart';
@@ -119,7 +120,13 @@ void main() {
         allowedTools: const <String>{'search_diary'},
         question: 'q',
       ),
-      throwsA(isA<StateError>()),
+      throwsA(
+        isA<AgentError>().having(
+          (error) => error.code,
+          'code',
+          AgentError.toolNotAllowed,
+        ),
+      ),
     );
 
     await expectLater(
@@ -130,7 +137,9 @@ void main() {
         question: 'q',
         maxSteps: 2,
       ),
-      throwsA(isA<StateError>()),
+      throwsA(
+        isA<AgentError>().having((error) => error.code, 'code', AgentError.budget),
+      ),
     );
   });
 

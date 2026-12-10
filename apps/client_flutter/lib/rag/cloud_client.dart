@@ -440,16 +440,23 @@ class CloudCompleter {
     }
   }
 
-  Future<String> complete(String prompt, {int maxTokens = defaultMaxTokens}) =>
-      withAiRetry(() => _completeWithBudget(prompt, maxTokens));
+  Future<String> complete(
+    String prompt, {
+    int maxTokens = defaultMaxTokens,
+    bool jsonMode = false,
+  }) => withAiRetry(() => _completeWithBudget(prompt, maxTokens, jsonMode));
 
   /// 正文为空且 `finish_reason=length`（思考把预算吃光）时，加大预算重发；
   /// 三次仍空就抛一个说清原因的错误，而不是笼统的「云端返回了空内容」。
-  Future<String> _completeWithBudget(String prompt, int maxTokens) async {
+  Future<String> _completeWithBudget(
+    String prompt,
+    int maxTokens,
+    bool jsonMode,
+  ) async {
     var budget = maxTokens;
     var message = const CloudMessage(content: '');
     for (var attempt = 0; attempt < 3; attempt++) {
-      message = await _completeOnce(prompt, budget);
+      message = await _completeOnce(prompt, budget, jsonMode);
       if (!message.isEmpty) return message.content;
       if (!message.truncated) break;
       final next = budget * 3 > maxBudget ? maxBudget : budget * 3;
@@ -459,7 +466,11 @@ class CloudCompleter {
     throw CloudUnavailable(_explainEmpty(message, budget));
   }
 
-  Future<CloudMessage> _completeOnce(String prompt, int maxTokens) async {
+  Future<CloudMessage> _completeOnce(
+    String prompt,
+    int maxTokens,
+    bool jsonMode,
+  ) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
     try {
       final response = await _postChat(
@@ -470,6 +481,7 @@ class CloudCompleter {
           'stream': false,
           'temperature': temperature,
           'max_tokens': maxTokens,
+          if (jsonMode) 'response_format': <String, String>{'type': 'json_object'},
           'messages': <Map<String, String>>[
             <String, String>{'role': 'user', 'content': prompt},
           ],
