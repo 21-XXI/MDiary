@@ -191,6 +191,13 @@ void main() {
     expect(find.text('三级导航'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '新建日记'), findsWidgets);
     expect(tester.takeException(), isNull, reason: '展开 Agent 栏不应溢出');
+
+    // 收起 = 覆盖层消失、只剩一个浮动按钮，列表不再被占位
+    await tester.tap(find.byTooltip('收起覆盖层'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LevelTree), findsNothing);
+    expect(find.byType(FloatingActionButton), findsOneWidget);
+    expect(find.text('三级导航已收起'), findsNothing, reason: '不再用占位横条');
   }, skip: skip);
 }
 

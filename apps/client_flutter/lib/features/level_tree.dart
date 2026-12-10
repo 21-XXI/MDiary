@@ -47,21 +47,21 @@ class LevelTree extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
+          padding: const EdgeInsets.fromLTRB(12, 4, 2, 0),
           child: Row(
             children: <Widget>[
               Icon(
                 Icons.account_tree_outlined,
-                size: 16,
+                size: 15,
                 color: scheme.onSurfaceVariant,
               ),
               const SizedBox(width: 6),
               Text('三级导航', style: theme.textTheme.labelMedium),
               const Spacer(),
               IconButton(
-                tooltip: '收起导航',
+                tooltip: '收起覆盖层',
                 visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.expand_more, size: 18),
+                icon: const Icon(Icons.close, size: 16),
                 onPressed: onCollapse,
               ),
             ],

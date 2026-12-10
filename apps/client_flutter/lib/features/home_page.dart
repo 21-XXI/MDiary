@@ -163,13 +163,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return (width * 0.24).clamp(260.0, 380.0);
   }
 
-  /// 左下三级导航的高度上限：屏幕高时最多占 290，避免压掉条目列表。
-  /// 实际高度由 Flex 分配（列表 3 : 三级 2），矮窗口下自动收缩不溢出。
-  double _levelTreeMaxHeight(BuildContext context) {
-    final height = MediaQuery.sizeOf(context).height;
-    return (height * 0.32).clamp(140.0, 290.0);
-  }
-
   /// 全局快捷键。用 Focus.onKeyEvent 显式处理，而不是 CallbackShortcuts：
   /// 后者在无头测试与部分桌面场景下收不到组合键（Ctrl+N 不触发）。
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -202,49 +195,73 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ───────────────────────────── 左栏 ─────────────────────────────
 
+  /// 左栏：列表铺满，三级导航是**浮在列表之上**的覆盖层（不占布局高度）。
   Widget _buildListPane(BuildContext context, AppState state) {
-    return Column(
-      children: <Widget>[
-        _buildHeader(context, state),
-        const Divider(height: 1),
-        MonthCalendar(
-          month: state.calendarMonth,
-          selectedDate: state.selectedDate,
-          markedDates: state.markedDates,
-          today: DateTime.now(),
-          onSelect: (day) => state.selectDay(day),
-          onMonthChanged: state.showMonth,
-        ),
-        const Divider(height: 1),
-        Expanded(flex: _showLevelTree ? 3 : 1, child: _buildEntryList(context, state)),
-        // 下半部分：主笔记 / 子笔记 / 附件 三级竖向排列。
-        if (_showLevelTree) ...<Widget>[
-          const Divider(height: 1),
-          Flexible(
-            flex: 2,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: _levelTreeMaxHeight(context),
-              ),
-              child: LevelTree(
-                state: state,
-                activeChildId: _activeChildId,
-                onSelect: (id) => setState(() => _activeChildId = id),
-                onCollapse: () => setState(() => _showLevelTree = false),
-              ),
+    final scheme = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 覆盖层高度：左栏的 36% 上下（夹 140–260），列表仍然是主体。
+        final treeHeight = (constraints.maxHeight * 0.36).clamp(140.0, 260.0);
+        return Stack(
+          children: <Widget>[
+            Column(
+              children: <Widget>[
+                _buildHeader(context, state),
+                const Divider(height: 1),
+                MonthCalendar(
+                  month: state.calendarMonth,
+                  selectedDate: state.selectedDate,
+                  markedDates: state.markedDates,
+                  today: DateTime.now(),
+                  onSelect: (day) => state.selectDay(day),
+                  onMonthChanged: state.showMonth,
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: _buildEntryList(
+                    context,
+                    state,
+                    // 覆盖层会盖住列表底部：给列表留出等高的滚动余量，最后一条仍能滚出来。
+                    bottomInset: _showLevelTree ? treeHeight + 8 : 0,
+                  ),
+                ),
+              ],
             ),
-          ),
-        ] else ...<Widget>[
-          const Divider(height: 1),
-          ListTile(
-            dense: true,
-            leading: const Icon(Icons.account_tree_outlined, size: 16),
-            title: const Text('三级导航已收起'),
-            trailing: const Icon(Icons.expand_less, size: 18),
-            onTap: () => setState(() => _showLevelTree = true),
-          ),
-        ],
-      ],
+            if (!_showLevelTree)
+              Positioned(
+                right: 10,
+                bottom: 10,
+                child: FloatingActionButton.small(
+                  heroTag: 'level-tree-open',
+                  tooltip: '三级导航（主笔记 / 子笔记 / 附件）',
+                  onPressed: () => setState(() => _showLevelTree = true),
+                  child: const Icon(Icons.account_tree_outlined, size: 18),
+                ),
+              ),
+            if (_showLevelTree)
+              Positioned(
+                left: 6,
+                right: 6,
+                bottom: 6,
+                child: SizedBox(
+                  height: treeHeight,
+                  child: Material(
+                    elevation: 6,
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    clipBehavior: Clip.antiAlias,
+                    child: LevelTree(
+                      state: state,
+                      activeChildId: _activeChildId,
+                      onSelect: (id) => setState(() => _activeChildId = id),
+                      onCollapse: () => setState(() => _showLevelTree = false),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -429,7 +446,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildEntryList(BuildContext context, AppState state) {
+  Widget _buildEntryList(
+    BuildContext context,
+    AppState state, {
+    double bottomInset = 12,
+  }) {
     final entries = state.entries;
     if (entries.isEmpty) {
       return EmptyState(
@@ -457,7 +478,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       items.add(_ListItem.entry(entry));
     }
     return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: bottomInset < 12 ? 12 : bottomInset),
       itemCount: items.length,
       itemBuilder: (context, index) {
         final item = items[index];
@@ -706,7 +727,7 @@ class _StatusBar extends StatelessWidget {
           ),
           const SizedBox(width: 14),
           Text(
-            'v2.10.4',
+            'v2.10.5',
             style: theme.textTheme.labelSmall?.copyWith(
               color: scheme.onSurfaceVariant,
             ),
