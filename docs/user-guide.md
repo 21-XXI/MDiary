@@ -1,10 +1,10 @@
-# MDiary 使用说明（v2.10.2 Windows）
+# MDiary 使用说明（v2.10.3 Windows）
 
 > 替换 v1.0 旧版（已归档 `_archive/user-guide.md`）。功能细节另见包内各专题文档。
 
 ## 1. 安装与启动
 
-1. 解压 `MDiary-2.10.2-windows-x64.zip` 到任意目录（**整个目录一起移动**，
+1. 解压 `MDiary-2.10.3-windows-x64.zip` 到任意目录（**整个目录一起移动**，
    `mdiary.exe` 依赖同级的 `data\`、`flutter_windows.dll`、`sqlite3.dll`）。
 2. 双击 `mdiary.exe`。首次运行若被 SmartScreen 拦截：更多信息 → 仍要运行（未做代码签名）。
 3. 绿色版：不写注册表、不装服务；数据默认在 exe 同目录 `MDiaryData\`，整目录拷走即搬家。

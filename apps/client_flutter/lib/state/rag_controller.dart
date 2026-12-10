@@ -187,8 +187,14 @@ class RagController extends ChangeNotifier implements AppCommandHost {
   List<MemoryMessage> loadMemoryChat() => MemoryChatStore(memoryChatPath).load();
 
   /// 更早对话的滚动摘要（20 条窗口外的部分压缩成要点）。
-  String get memorySummaryPath =>
-      p.join(_libraryRoot, 'agent', 'chat_summary.md');
+  ///
+  /// 按角色分文件：skill 角色与纯对话各存一份，否则切角色后旧摘要会把
+  /// 上一套人设的口吻带进新对话（2.10.3）。
+  String get memorySummaryPath => p.join(
+    _libraryRoot,
+    'agent',
+    memoryUsesSkill ? 'chat_summary.md' : 'chat_summary-plain.md',
+  );
 
   String _loadMemorySummary() {
     final file = File(memorySummaryPath);

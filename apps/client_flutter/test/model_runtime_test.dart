@@ -98,6 +98,39 @@ void main() {
       statsPath: statsPath,
     );
 
+    test('统计文件超过 2 MB 自动滚成 .1，主文件从头写', () async {
+      File(statsPath).writeAsStringSync('x' * (ModelRuntime.statsRotateBytes + 16));
+      ModelRuntime.rotateStatsIfHuge(statsPath);
+
+      final archive = File('$statsPath.1');
+      expect(archive.existsSync(), isTrue, reason: '超过 2 MB 应该滚一份 .1');
+      expect(
+        archive.lengthSync(),
+        greaterThan(ModelRuntime.statsRotateBytes),
+      );
+      expect(File(statsPath).existsSync(), isFalse);
+    });
+
+    test('再滚一次会覆盖旧 .1，目录里不会越积越多', () async {
+      File('$statsPath.1').writeAsStringSync('old');
+      File(statsPath).writeAsStringSync('y' * (ModelRuntime.statsRotateBytes + 16));
+      ModelRuntime.rotateStatsIfHuge(statsPath);
+
+      expect(File('$statsPath.1').lengthSync(), greaterThan(2 * 1024 * 1024));
+      expect(
+        Directory(dir.path).listSync().whereType<File>().length,
+        1,
+        reason: '只有 .1 一份归档，没有 .2/.3',
+      );
+    });
+
+    test('未到阈值不动文件', () async {
+      File(statsPath).writeAsStringSync('{"a":1}\n');
+      ModelRuntime.rotateStatsIfHuge(statsPath);
+      expect(File(statsPath).readAsStringSync(), '{"a":1}\n');
+      expect(File('$statsPath.1').existsSync(), isFalse);
+    });
+
     test('401 不降级：备用模型一次都不请求', () async {
       final primary = await _FakeCloud.start(status: 401, body: '{"error":{}}');
       final backup = await _FakeCloud.start();

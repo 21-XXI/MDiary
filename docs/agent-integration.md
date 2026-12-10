@@ -105,10 +105,15 @@ MCP 的 agent（Qwen Code / Claude / DSH 等）。协议与工具逻辑在 `lib/
 
 | 工具 | 入参 | 返回 |
 |---|---|---|
-| `web_search` | `query` | DuckDuckGo 结果（标题/直链/摘要 ≤8 条，无 Key） |
+| `web_search` | `query`、`k`、`with_text` | Bing RSS 结果（标题/直链/摘要 ≤20 条，DDG 兜底）；`with_text=true` 附前 3 条正文 |
+| `web_fetch` | `url`（必填，http/https）、`max_chars` | 单页正文（去脚本样式，默认 6000 字）；正文过短或反爬占位会报错 |
 | `save_material` | `name`/`text` | 存到 `<数据目录>/materials/<时间戳>/`，返回 folder 可喂 `plan_study` |
 
-「搜 → 存材料 → plan_study 排期导入」一键链由此成立；agent_ask 循环内同样可用这两个工具。
+「搜 → 存材料 → plan_study 排期导入」一键链由此成立；agent_ask 循环内同样可用这三个工具。
+
+**软件命令不进 MCP**（2.10.3 起）：`app_*`（重建索引 / 日报 / soul / 自检）需要应用内的命令宿主，
+MCP CLI 进程没有宿主，之前那段暴露逻辑永远不会注册，已删除。需要跑这些命令时用
+`mdiary.exe --run-command <name>`（一次性执行、写 JSON、带退出码），或在应用内发 `/命令 <name>`。
 
 ### 启动与配置
 
@@ -148,4 +153,4 @@ DSH 若支持 MCP 亦然；不支持时继续用 §2 的 CLI 方式。
   **常驻接入时务必用 `MDIARY_SQLITE_DLL` 指向发布包里的稳定副本**：
   MCP 进程会锁定所加载的 dll，若指向 build 目录会导致下次构建 INSTALL 步骤
   「Permission denied」失败（2026-11-30 出包时实际踩过）。
-- 测试：`test/mcp_server_test.dart`（13 例：握手/6 工具/错误语义/只读边界）。
+- 测试：`test/mcp_server_test.dart`（握手 / 只读工具 / 错误语义 / 只读边界 / 工具目录与注册表同源）。

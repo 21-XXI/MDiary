@@ -398,6 +398,7 @@ class ModelRuntime {
     try {
       final file = File(path);
       file.parent.createSync(recursive: true);
+      rotateStatsIfHuge(path);
       file.writeAsStringSync(
         '${jsonEncode(stat.toJson())}\n',
         mode: FileMode.append,
@@ -407,6 +408,19 @@ class ModelRuntime {
       // 统计写失败不影响主流程
     }
   }
+
+  /// 统计只追加，超过 [statsRotateBytes] 就滚一份 `.1`（只留一代，够排查用）。
+  static void rotateStatsIfHuge(String path, {int limitBytes = statsRotateBytes}) {
+    final file = File(path);
+    if (!file.existsSync()) return;
+    if (file.lengthSync() < limitBytes) return;
+    final archive = File('$path.1');
+    if (archive.existsSync()) archive.deleteSync();
+    file.renameSync(archive.path);
+  }
+
+  /// 单份统计文件的上限：约 2 MB（几万次调用），超了就滚一份。
+  static const int statsRotateBytes = 2 * 1024 * 1024;
 
   /// 近 [days] 天按角色聚合（只读最后 3000 行）。
   List<ModelHealth> health({int days = 7}) {

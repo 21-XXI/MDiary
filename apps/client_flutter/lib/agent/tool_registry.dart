@@ -90,8 +90,26 @@ class ToolRegistry {
         'type': 'object',
         'properties': <String, Object?>{
           'query': <String, Object?>{'type': 'string'},
+          'k': <String, Object?>{'type': 'integer', 'minimum': 1, 'maximum': 20},
         },
         'required': <String>['query'],
+      },
+    ),
+    ToolSpec(
+      name: 'web_fetch',
+      description: '抓一个 http/https 网页的正文（去脚本样式，按字数截断；只读）。',
+      domain: ToolDomain.web,
+      schema: <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'url': <String, Object?>{'type': 'string'},
+          'max_chars': <String, Object?>{
+            'type': 'integer',
+            'minimum': 500,
+            'maximum': 20000,
+          },
+        },
+        'required': <String>['url'],
       },
     ),
     ToolSpec(
@@ -205,6 +223,28 @@ class ToolRegistry {
       if (allowed) out.add(spec.name);
     }
     return out;
+  }
+
+  /// 提示词里的工具签名（`name{"a","b"}`）：只列 [names] 中、且不在 [skip] 里的工具。
+  ///
+  /// 之前这段是手写常量，加了新工具忘了写就永远调不到（web_search 就漏过一轮）；
+  /// 现在由同一张表生成，返回串已含前导 ` / `，可直接拼进协议句。
+  String protocolHint(
+    Set<String> names, {
+    Set<String> skip = const <String>{'search_diary', 'get_entry', 'get_soul'},
+  }) {
+    final parts = <String>[];
+    for (final spec in specs) {
+      if (!names.contains(spec.name) || skip.contains(spec.name)) continue;
+      parts.add('${spec.name}${_argHint(spec.schema)}');
+    }
+    return parts.isEmpty ? '' : ' / ${parts.join(' / ')}';
+  }
+
+  static String _argHint(Map<String, Object?> schema) {
+    final properties = schema['properties'];
+    if (properties is! Map || properties.isEmpty) return '{}';
+    return '{${properties.keys.map((key) => '"$key"').join(',')}}';
   }
 
   /// 极简 JSON Schema 校验：只认 type/required/enum/minimum/maximum/properties。

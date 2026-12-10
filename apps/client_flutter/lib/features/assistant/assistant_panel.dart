@@ -215,25 +215,9 @@ class _AssistantPanelState extends State<AssistantPanel> {
       maxTokens: config.maxTokens,
       maxMs: config.maxMs,
     );
-    // 应用内循环先用这些；联网/导出类工具留给专门的卡片（2.11）。
-    const inApp = <String>{
-      'search_diary',
-      'get_entry',
-      'get_soul',
-      'web_search',
-      'app_search',
-      'app_reindex',
-      'app_daily',
-      'app_report',
-      'app_soul',
-      'app_skill',
-      'app_status',
-    };
-    final allowed = registry.allowedFor(config).intersection(inApp);
-    final appProtocol = allowed.any((name) => name.startsWith('app_'))
-        ? ' / app_search{"query","k"} / app_reindex{"force"} / app_daily{"force"}'
-              ' / app_report{"date"} / app_soul{"force"} / app_skill{} / app_status{}'
-        : '';
+    // 工具集与提示词签名都从注册表出：新加工具只改注册表，这里不用再手抄一遍。
+    final allowed = registry.allowedFor(config);
+    final extraProtocol = registry.protocolHint(allowed);
     try {
       final answer = await runAgentLoop(
         complete: (prompt) => state.completeForRole(ModelRole.chat, prompt),
@@ -288,6 +272,29 @@ class _AssistantPanelState extends State<AssistantPanel> {
               return jsonEncode(<String, Object?>{
                 'results': <Object?>[for (final hit in hits) hit.toJson()],
               });
+            case 'web_fetch':
+              final url = '${args['url'] ?? ''}'.trim();
+              if (url.isEmpty) {
+                return jsonEncode(<String, Object?>{'error': '缺少 url'});
+              }
+              if (!url.startsWith('http://') && !url.startsWith('https://')) {
+                return jsonEncode(<String, Object?>{
+                  'error': '只支持 http/https 地址',
+                });
+              }
+              final maxChars = (args['max_chars'] is num)
+                  ? (args['max_chars']! as num).toInt().clamp(500, 20000)
+                  : 6000;
+              try {
+                final text = await fetchWebText(url, maxChars: maxChars);
+                return jsonEncode(<String, Object?>{
+                  'url': url,
+                  'chars': text.length,
+                  'text': text,
+                });
+              } on WebUnavailable catch (error) {
+                return jsonEncode(<String, Object?>{'error': error.message});
+              }
             default:
               return jsonEncode(<String, Object?>{'error': '未知工具'});
           }
@@ -295,7 +302,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
         allowedTools: allowed,
         question: question,
         maxSteps: config.maxSteps,
-        extraToolsProtocol: appProtocol,
+        extraToolsProtocol: extraProtocol,
         validate: registry.validate,
         cancel: cancel,
         budget: budget,

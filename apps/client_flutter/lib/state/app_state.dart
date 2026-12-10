@@ -241,6 +241,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
   /// 近 7 天各角色模型健康度（设置卡片/自检用）。
   List<ModelHealth> get modelHealth => models.modelHealth();
   String get memoryChatPath => ragController.memoryChatPath;
+  /// 滚动摘要文件（2.10.3 起按角色分文件，切角色不会串人设）。
+  String get memorySummaryPath => ragController.memorySummaryPath;
   List<MemoryMessage> loadMemoryChat() => ragController.loadMemoryChat();
   static const String memoryModelPreset = RagController.memoryModelPreset;
   static const String memoryLatestSkill = RagController.memoryLatestSkill;

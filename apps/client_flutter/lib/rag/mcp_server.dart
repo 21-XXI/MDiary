@@ -4,15 +4,12 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
-import '../agent/app_commands.dart';
-import '../agent/tool_registry.dart';
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
 import '../data/entry_repository.dart';
 import '../data/models.dart';
 import '../data/tag_repository.dart';
 import 'agent_loop.dart';
-import 'agent_run.dart';
 import 'answer.dart';
 import 'chat.dart';
 import 'rag_service.dart';
@@ -38,8 +35,6 @@ class McpServer {
     this.answerer,
     this.completer,
     this.agentMaxSteps = 3,
-    this.commands,
-    this.allowCommands = false,
   });
 
   final String libraryRoot;
@@ -63,12 +58,6 @@ class McpServer {
 
   /// agent_ask 工具循环步数上限。
   final int agentMaxSteps;
-
-  /// 软件命令执行者；为 null 时 app_* 不注册（CLI 只读场景）。
-  final AppCommandHost? commands;
-
-  /// 是否把 `app_*` 软件命令暴露给 MCP 客户端（agents.json allow_app_commands）。
-  final bool allowCommands;
 
   static const String defaultProtocolVersion = '2024-11-05';
   static const Set<String> knownProtocolVersions = <String>{
@@ -161,7 +150,6 @@ class McpServer {
   }
 
   Future<String> _dispatch(String name, Map<String, Object?> args) async {
-    if (name.startsWith('app_')) return _runAppCommand(name, args);
     switch (name) {
       case 'search_diary':
         return _searchDiary(args);
@@ -187,6 +175,8 @@ class McpServer {
         return _planStudy(args);
       case 'web_search':
         return _webSearch(args);
+      case 'web_fetch':
+        return _webFetch(args);
       case 'save_material':
         return _saveMaterial(args);
       case 'update_block':
@@ -313,19 +303,31 @@ class McpServer {
       },
   ];
 
-  /// 软件命令（app_*）：与卡片 / CLI / headless 同一张 `AppCommands` 表。
-  Future<String> _runAppCommand(String name, Map<String, Object?> args) async {
-    final host = commands;
-    if (!allowCommands || host == null) {
-      throw McpToolError(
-        '软件命令未启用：需要可写启动 + agents.json 打开 allow_app_commands',
-      );
+  /// 抓单页正文：与 `/资料` 组稿走同一套 `web.fetchWebText`（含反爬占位判定）。
+  Future<String> _webFetch(Map<String, Object?> args) async {
+    if (!allowWeb) {
+      throw McpToolError('联网搜索未启用：Agent 设置打开「联网搜索」');
     }
+    final url = args['url'];
+    if (url is! String || url.trim().isEmpty) {
+      throw McpToolError('缺少 url');
+    }
+    final raw = url.trim();
+    if (!raw.startsWith('http://') && !raw.startsWith('https://')) {
+      throw McpToolError('只支持 http/https 地址');
+    }
+    final maxChars = args['max_chars'] is num
+        ? (args['max_chars']! as num).toInt().clamp(500, 20000)
+        : 6000;
     try {
-      final result = await AppCommands(host).run(name, args);
-      return jsonEncode(result.toJson());
-    } on AgentError catch (error) {
-      throw McpToolError(error.message);
+      final text = await web.fetchWebText(raw, maxChars: maxChars);
+      return jsonEncode(<String, Object?>{
+        'url': raw,
+        'chars': text.length,
+        'text': text,
+      });
+    } on web.WebUnavailable catch (error) {
+      throw McpToolError('web_fetch 失败：${error.message}');
     }
   }
 
@@ -699,23 +701,12 @@ class McpServer {
       'plan_study',
       'update_block',
     },
-    if (allowWeb) ...<String>{'web_search', 'save_material'},
-    if (_appToolsEnabled) ...AppCommands.names,
+    if (allowWeb) ...<String>{'web_search', 'web_fetch', 'save_material'},
   };
-
-  bool get _appToolsEnabled => allowCommands && commands != null;
-
-  /// `app_*` 的描述符直接来自 `ToolRegistry`（与卡片/CLI 同源，不另写一份）。
-  static final List<Map<String, Object?>> _appDescriptors = <
-    Map<String, Object?>
-  >[
-    for (final spec in ToolRegistry.standard().specs)
-      if (spec.name.startsWith('app_')) spec.toDescriptor(),
-  ];
 
   Set<String> get _agentTools => <String>{
     ..._readToolNames,
-    if (allowWeb) ...<String>{'web_search', 'save_material'},
+    if (allowWeb) ...<String>{'web_search', 'web_fetch', 'save_material'},
   };
 
   /// tools/list 的描述符（JSON Schema 入参）。
@@ -846,6 +837,24 @@ class McpServer {
         },
       },
       <String, Object?>{
+        'name': 'web_fetch',
+        'annotations': <String, Object?>{'readOnlyHint': true},
+        'description':
+            '抓单个 http/https 页面正文（去脚本样式，超长截断）：返回 url/text/chars。'
+            '正文太短或像反爬占位页会报错，需要的话改用 web_search 的摘要。',
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{
+            'url': <String, Object?>{'type': 'string'},
+            'max_chars': <String, Object?>{
+              'type': 'integer',
+              'description': '500–20000，默认 6000',
+            },
+          },
+          'required': <String>['url'],
+        },
+      },
+      <String, Object?>{
         'name': 'save_material',
         'annotations': <String, Object?>{'readOnlyHint': false},
         'description':
@@ -861,7 +870,6 @@ class McpServer {
         },
       },
     ],
-    if (_appToolsEnabled) ..._appDescriptors,
   ];
 
   static const List<Map<String, Object?>> _readDescriptors = <Map<String, Object?>>[

@@ -87,7 +87,29 @@ void main() {
       final onAllowed = registry.allowedFor(on);
       expect(onAllowed, contains('app_daily'));
       expect(onAllowed, contains('web_search'));
+      expect(onAllowed, contains('web_fetch'));
       expect(onAllowed, isNot(contains('save_material')));
+    });
+
+    test('protocolHint：签名由注册表生成，新增工具不会漏写', () {
+      final registry = ToolRegistry.standard();
+      const config = AgentConfig(
+        allowSearchDiary: true,
+        allowAppCommands: true,
+        allowWebSearch: true,
+      );
+      final hint = registry.protocolHint(registry.allowedFor(config));
+      expect(hint, startsWith(' / '), reason: '可直接拼进协议句');
+      expect(hint, contains('web_search{"query","k"}'));
+      expect(hint, contains('web_fetch{"url","max_chars"}'));
+      expect(hint, contains('app_status{}'));
+      expect(hint, isNot(contains('search_diary')), reason: '基础三件套单独写');
+      expect(hint, isNot(contains('save_material')));
+
+      const readonly = AgentConfig(allowSearchDiary: true);
+      final readonlyHint = registry.protocolHint(registry.allowedFor(readonly));
+      expect(readonlyHint, isNot(contains('web_')));
+      expect(readonlyHint, isNot(contains('app_daily')), reason: '写命令默认关');
     });
 
     test('schema 校验：必填、类型、范围', () {

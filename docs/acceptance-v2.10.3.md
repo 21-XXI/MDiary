@@ -1,9 +1,10 @@
-# v2.10.0 验收清单（Windows x64）
+# v2.10.3 验收清单（Windows x64）
 
-日期：2026-12-10　｜　版本：`2.10.0+25`
+日期：2026-12-10　｜　版本：`2.10.3+28`
 
+覆盖 2.10.x 全部改动（harness、找资料、模型层、角色开关、MCP/headless）。
 自动项（analyze / test / agent_eval / 构建）已在出包前跑过，结果见
-`docs/reviews/20261210-release-v2.10.0.md`。下面只列**必须人工点一遍**的项。
+`docs/reviews/20261210-release-v2.10.3.md`。下面只列**必须人工点一遍**的项。
 
 ## A 组：助手 harness
 
@@ -16,17 +17,27 @@
 | A5 | `/命令 status` | 输出库/索引/向量/最近运行/健康度摘要 |
 | A6 | `/命令 reindex` 连跑两次 | 第二次更快、无重复切片（幂等） |
 
+## A2 组：对话角色（2.10.2）
+
+| # | 操作 | 预期 |
+|---|---|---|
+| A7 | 点聊天框上方「角色：…」，选「纯对话（不用 skill）」 | 按钮文案立即变；发一句「你好」，回复不再带 skill 人设口吻 |
+| A8 | 关闭「读取 skill」权限后再用纯对话 | 照常回复（纯对话不依赖该权限）；切回 skill 角色则被拒 |
+| A9 | 切回「最新 skill」发几句，再切回纯对话 | 两种角色的滚动摘要互不影响：`agent/chat_summary.md` 与 `agent/chat_summary-plain.md` 各自存在（2.10.3） |
+| A10 | 重启应用 | 角色选择按库记住 |
+
 ## B 组：找资料 → 排计划
 
 | # | 操作 | 预期 |
 |---|---|---|
-| B1 | `/资料 傅里叶变换` | 选目录后出现研究卡片：先「正在搜索并抓正文」 |
+| B1 | `/资料 傅里叶变换 直观理解` | 选目录后出现研究卡片：先「正在搜索并抓正文」；5 条结果都跟查询词相关（不是「傅（汉语文字）」这类同字页） |
 | B2 | 稍等 | 卡片列出 N 篇（`01-标题.md · 字数`），确认前磁盘上没有新文件 |
 | B3 | 点「写入 N 篇」 | 文件出现在目录里，卡片列出文件名 |
 | B4 | 点「接着排 7 天计划」 | 追加计划卡片并自动开始；确认后导入当天库 |
 | B5 | 首次往新目录写时选「取消」 | 不写盘，卡片提示目录未授权 |
 | B6 | 设置卡片移除某导出目录后再写 | 被拒，提示未授权 |
 | B7 | 断网时 `/资料 …` | 卡片报联网失败（含原因），可「重试」 |
+| B8 | 抓正文失败的站点（如某些反爬页） | 材料标题下标注「仅摘要」，不写成空文件 |
 
 ## C 组：模型层
 
@@ -37,16 +48,18 @@
 | C3 | 给某角色配了备用 profile 后故意填错主模型 Key | 直接失败（401 不降级），健康度显示 `E_AUTH` |
 | C4 | 主模型地址填错端口、备用正常 | 自动切备用并成功；统计里能看到 `fallback:` 那条 |
 | C5 | 向量角色换一个本地模型后重建索引 | 提示重建；检索结果正常，不混用旧向量 |
+| C6 | 长期使用后看 `<数据目录>` | `model_stats.jsonl` 不会无限长大：超过约 2 MB 滚成 `.1`，只留一份（2.10.3） |
 
 ## D 组：MCP 与 headless
 
 | # | 操作 | 预期 |
 |---|---|---|
-| D1 | `dart run tool/mcp_server.dart --root <数据目录>`，`tools/list` | 只读工具齐全；未开 `allow_app_commands` 时无 `app_*` |
-| D2 | agents.json 打开 `allow_app_commands` 且可写启动 | `tools/list` 出现 7 个 `app_*`，`app_status` 能返回 JSON |
+| D1 | `dart run tool/mcp_server.dart --root <数据目录>`，`tools/list` | 只读 6 + `ask_diary`/`agent_ask` 齐全；**没有** `app_*`（2.10.3 移除） |
+| D2 | agents.json 打开 `allow_web_search`，`tools/list` | 出现 `web_search`、`web_fetch`、`save_material`；`web_fetch` 入参为 `url` / `max_chars` |
 | D3 | MCP `web_search` | 国内能返回结果（Bing RSS）；`with_text=true` 附正文 |
 | D4 | `mdiary.exe --run-command status --json` | 退出码 0，`<数据目录>/agent/cmd-*.json` 内容完整 |
-| D5 | `mdiary.exe`（无参数） | 正常拉起窗口，与以前一致 |
+| D5 | `mdiary.exe --run-command reindex --force` | 退出码 0；索引切片数写进 JSON |
+| D6 | `mdiary.exe`（无参数） | 正常拉起窗口，与以前一致 |
 
 ## E 组：回归
 

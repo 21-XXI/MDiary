@@ -7,7 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mdiary/agent/app_commands.dart';
+import 'package:mdiary/agent/tool_registry.dart';
 import 'package:mdiary/data/attachment_repository.dart';
 import 'package:mdiary/data/attachment_store.dart';
 import 'package:mdiary/data/database.dart';
@@ -74,11 +74,10 @@ void main() {
     bool withSoul = false,
     bool reportFileOnly = false,
     bool allowWrite = false,
+    bool allowWeb = false,
     Answerer? answerer,
     Future<String> Function(String)? completer,
     int agentMaxSteps = 3,
-    AppCommandHost? commands,
-    bool allowCommands = false,
   }) async {
     final entry = setupEntries.create(
       deviceId: 'd',
@@ -157,11 +156,10 @@ void main() {
       store: store,
       rag: roRag,
       allowWrite: allowWrite,
+      allowWeb: allowWeb,
       answerer: answerer,
       completer: completer,
       agentMaxSteps: agentMaxSteps,
-      commands: commands,
-      allowCommands: allowCommands,
     );
   }
 
@@ -608,19 +606,41 @@ void main() {
     );
   }, skip: skip);
 
-  test('app_* 软件命令：默认不暴露，开启后同源暴露并可执行', () async {
-    final closed = await buildServer();
-    var list = await closed.handle(<String, Object?>{
+  test('工具目录与注册表同源：注册表里的工具 MCP 全都能列出', () async {
+    final server = await buildServer(allowWrite: true, allowWeb: true);
+    final list = await server.handle(<String, Object?>{
       'jsonrpc': '2.0',
       'id': 1,
       'method': 'tools/list',
     });
-    var names = ((list!['result']! as Map<String, Object?>)['tools']! as List)
-        .cast<Map<String, Object?>>()
-        .map((tool) => tool['name']);
-    expect(names, isNot(contains('app_status')));
+    final tools =
+        ((list!['result']! as Map<String, Object?>)['tools']! as List)
+            .cast<Map<String, Object?>>();
+    final names = tools.map((tool) => tool['name']).toList();
+    expect(names.toSet().length, names.length, reason: '工具名不应重复');
+    // app_* 只在应用内循环里有（MCP 进程没有命令宿主，故意不暴露）。
+    final sharedNames = ToolRegistry.standard().names
+        .where((name) => !name.startsWith('app_'))
+        .toSet();
+    expect(names, containsAll(sharedNames));
+    expect(names.where((name) => '$name'.startsWith('app_')), isEmpty);
+    for (final tool in tools) {
+      expect(tool['inputSchema'], isNotNull, reason: '${tool['name']} 缺 schema');
+      expect('${tool['description'] ?? ''}', isNotEmpty);
+    }
 
-    final closedCall = await closed.handle(<String, Object?>{
+    // 新增的 web_fetch：schema 与注册表一致（required url）。
+    final fetch = tools.firstWhere((tool) => tool['name'] == 'web_fetch');
+    final fetchSchema = fetch['inputSchema']! as Map<String, Object?>;
+    expect(fetchSchema['required'], <String>['url']);
+    expect(
+      (fetchSchema['properties']! as Map<String, Object?>).keys,
+      containsAll(<String>['url', 'max_chars']),
+    );
+
+    // app_* 分支已移除：MCP 进程里没有命令宿主，这些名字不再出现。
+    expect(names, isNot(contains('app_status')));
+    final closedCall = await server.handle(<String, Object?>{
       'jsonrpc': '2.0',
       'id': 2,
       'method': 'tools/call',
@@ -633,37 +653,6 @@ void main() {
       (closedCall!['error']! as Map<String, Object?>)['message'],
       contains('Unknown tool'),
     );
-
-    final host = _FakeCommandHost();
-    final open = await buildServer(commands: host, allowCommands: true);
-    list = await open.handle(<String, Object?>{
-      'jsonrpc': '2.0',
-      'id': 2,
-      'method': 'tools/list',
-    });
-    final tools = ((list!['result']! as Map<String, Object?>)['tools']! as List)
-        .cast<Map<String, Object?>>();
-    names = tools.map((tool) => tool['name']);
-    expect(names, containsAll(AppCommands.names));
-    for (final name in AppCommands.names) {
-      final tool = tools.firstWhere((tool) => tool['name'] == name);
-      expect(tool['inputSchema'], isNotNull);
-      expect(tool['description'], isNotEmpty);
-    }
-
-    final status = await call(open, 'app_status');
-    expect(status['isError'], isNull);
-    final payload = jsonDecode(textOf(status)) as Map<String, Object?>;
-    expect(payload['command'], 'app_status');
-    expect(payload['summary'], '自检 OK');
-    expect((payload['data']! as Map<String, Object?>)['chunks'], 3);
-
-    final reindex = await call(open, 'app_reindex', <String, Object?>{
-      'force': true,
-    });
-    expect(reindex['isError'], isNull);
-    expect(textOf(reindex), contains('重建完成'));
-    expect(host.forced, isTrue);
   }, skip: skip);
 
   test('tools/list：update_block 只在 --allow-write 下出现', () async {
@@ -684,52 +673,6 @@ void main() {
       contains('update_block'),
     );
   }, skip: skip);
-}
-
-class _FakeCommandHost implements AppCommandHost {
-  bool forced = false;
-
-  @override
-  Future<Map<String, Object?>> commandStatus() async => <String, Object?>{
-    'ok': true,
-    'summary': '自检 OK',
-    'chunks': 3,
-  };
-
-  @override
-  Future<Map<String, Object?>> commandReindex({bool force = false}) async {
-    forced = force;
-    return <String, Object?>{
-      'ok': true,
-      'summary': force ? '重建完成（全量）' : '重建完成（增量）',
-    };
-  }
-
-  @override
-  Future<Map<String, Object?>> commandDaily({bool force = false}) async =>
-      <String, Object?>{'ok': true, 'summary': '整理完成'};
-
-  @override
-  Future<Map<String, Object?>> commandReport({
-    DateTime? date,
-    bool force = false,
-  }) async => <String, Object?>{'ok': true, 'summary': '日报已生成'};
-
-  @override
-  Future<Map<String, Object?>> commandSoul({bool force = false}) async =>
-      <String, Object?>{'ok': true, 'summary': 'soul 已更新'};
-
-  @override
-  Future<Map<String, Object?>> commandSkillPreview() async =>
-      <String, Object?>{'ok': true, 'summary': 'skill 预览'};
-
-  @override
-  Future<List<Map<String, Object?>>> commandSearch(
-    String query, {
-    int k = 8,
-  }) async => <Map<String, Object?>>[
-    <String, Object?>{'label': 'hint', 'query': query},
-  ];
 }
 
 class _StubAnswerer implements Answerer {

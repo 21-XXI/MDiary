@@ -116,6 +116,19 @@ void main() {
       if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
     });
 
+    test('滚动摘要按角色分文件：切纯对话不串 skill 人设', () {
+      state.setMemorySkill(AppState.memoryPlain);
+      final plain = state.memorySummaryPath;
+      expect(plain.endsWith('chat_summary-plain.md'), isTrue);
+      state.setMemorySkill(AppState.memoryModelPreset);
+      final preset = state.memorySummaryPath;
+      expect(preset, plain, reason: '模型预设与纯对话都不带 skill，共用一份');
+      state.setMemorySkill(AppState.memoryLatestSkill);
+      final skill = state.memorySummaryPath;
+      expect(skill.endsWith('chat_summary.md'), isTrue);
+      expect(skill, isNot(plain), reason: 'skill 角色单独一份摘要');
+    });
+
     test('可选择模型默认预设并按库保存', () async {
       state.setMemorySkill(AppState.memoryModelPreset);
       expect(state.memorySkillSelection, AppState.memoryModelPreset);
