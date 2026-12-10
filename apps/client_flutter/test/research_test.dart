@@ -71,6 +71,40 @@ void main() {
       expect(text, contains('第一段&内容'));
       expect(text.split('\n'), contains('嵌套 文本'));
     });
+
+    test('searchQueryPlan：中文多词先搜最长的词，英文/单词原样', () {
+      expect(searchQueryPlan('傅里叶变换 直观理解'), <String>[
+        '傅里叶变换',
+        '傅里叶变换 直观理解',
+      ]);
+      expect(searchQueryPlan('python list comprehension'), <String>[
+        'python list comprehension',
+      ]);
+      expect(searchQueryPlan('傅里叶变换'), <String>['傅里叶变换']);
+      expect(searchQueryPlan('  '), isEmpty);
+      // 词都很短（<3 字）时不拆，避免拿「入门」这种泛词去搜
+      expect(searchQueryPlan('入门 路线'), <String>['入门 路线']);
+    });
+
+    test('looksRelevant：挡掉 Bing 按首字返回的无关结果', () {
+      const junk = <WebSearchHit>[
+        WebSearchHit(
+          title: '傅（汉语文字）_百度百科',
+          url: 'https://example.com/fu',
+          snippet: '此字始见于战国金文',
+        ),
+      ];
+      const good = <WebSearchHit>[
+        WebSearchHit(
+          title: '最浅显易懂的傅里叶变换公式和原理',
+          url: 'https://example.com/ft',
+          snippet: '从时域到频域',
+        ),
+      ];
+      expect(looksRelevant(const <WebSearchHit>[], '傅里叶变换'), isFalse);
+      expect(looksRelevant(junk, '傅里叶变换 直观理解'), isFalse);
+      expect(looksRelevant(good, '傅里叶变换 直观理解'), isTrue);
+    });
   });
 
   group('ResearchService', () {

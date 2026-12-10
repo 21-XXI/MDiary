@@ -33,24 +33,41 @@ class WebUnavailable implements Exception {
 /// 搜索：先 cn.bing.com 的 RSS（国内可达、结构稳定），失败再退回 DuckDuckGo HTML。
 ///
 /// 之前只有 DDG HTML：国内直接连不上（实测 000），MCP 的 web_search 等于摆设。
+///
+/// **多词中文要拆**：Bing RSS 对「傅里叶变换 直观理解」这种带空格的中文查询会退化，
+/// 只按第一个字（「傅」）返回字典页。所以先用最长的词搜，再补整句、合并去重。
 Future<List<WebSearchHit>> searchWeb(String query, {int k = 8}) async {
   final text = query.trim();
   if (text.isEmpty) throw const WebUnavailable('搜索词为空');
   final errors = <String>[];
 
-  try {
-    final xml = await _get(
-      Uri.parse(
-        'https://cn.bing.com/search?q=${Uri.encodeQueryComponent(text)}'
-        '&format=rss&mkt=zh-CN',
-      ),
-    );
-    final hits = parseBingRss(xml);
-    if (hits.isNotEmpty) return hits.take(k).toList();
-    errors.add('Bing 返回 0 条');
-  } on Object catch (error) {
-    errors.add('Bing：$error');
+  final merged = <String, WebSearchHit>{};
+  for (final term in searchQueryPlan(text)) {
+    try {
+      final xml = await _get(
+        Uri.parse(
+          'https://cn.bing.com/search?q=${Uri.encodeQueryComponent(term)}'
+          '&format=rss&mkt=zh-CN',
+        ),
+      );
+      final hits = parseBingRss(xml);
+      if (hits.isEmpty) {
+        errors.add('Bing「$term」返回 0 条');
+        continue;
+      }
+      if (!looksRelevant(hits, text)) {
+        errors.add('Bing「$term」结果不相关');
+        continue;
+      }
+      for (final hit in hits) {
+        merged.putIfAbsent(hit.url, () => hit);
+      }
+      if (merged.length >= k) break;
+    } on Object catch (error) {
+      errors.add('Bing「$term」：$error');
+    }
   }
+  if (merged.isNotEmpty) return merged.values.take(k).toList();
 
   try {
     final html = await _get(
@@ -68,6 +85,49 @@ Future<List<WebSearchHit>> searchWeb(String query, {int k = 8}) async {
   throw WebUnavailable('联网搜索失败（${errors.join('；')}）。可以先用 /计划 <本地资料目录>');
 }
 
+/// 搜索词计划：中文多词查询时先搜最长的词（≥3 字），再补整句。
+///
+/// 纯英文/单词查询原样返回，避免把 `python list comprehension` 拆成单个词。
+List<String> searchQueryPlan(String query) {
+  final text = query.trim();
+  if (text.isEmpty) return const <String>[];
+  final tokens = text
+      .split(RegExp(r'\s+'))
+      .where((token) => token.isNotEmpty)
+      .toList();
+  if (tokens.length < 2 || !_hasCjk(text)) return <String>[text];
+  final cjk = tokens.where(_hasCjk).toList()
+    ..sort((a, b) => b.length.compareTo(a.length));
+  final plan = <String>[];
+  if (cjk.isNotEmpty && cjk.first.length >= 3) plan.add(cjk.first);
+  if (!plan.contains(text)) plan.add(text);
+  return plan;
+}
+
+/// 结果是否像「真的搜到了」：前三条里至少有一条标题/摘要含查询中的某个词。
+///
+/// Bing RSS 偶尔会返回完全无关的内容（见 [searchWeb] 注释），必须挡掉。
+bool looksRelevant(List<WebSearchHit> hits, String query) {
+  if (hits.isEmpty) return false;
+  final tokens = query
+      .split(RegExp(r'\s+'))
+      .where((token) => token.length >= 2)
+      .toList();
+  if (tokens.isEmpty) return true;
+  for (final hit in hits.take(3)) {
+    final blob = '${hit.title} ${hit.snippet}';
+    for (final token in tokens) {
+      if (blob.contains(token)) return true;
+    }
+  }
+  return false;
+}
+
+bool _hasCjk(String text) => RegExp(r'[\u4e00-\u9fa5]').hasMatch(text);
+
+/// 正文少于这个字数就当「没抓到」（反爬页、登录墙常只剩站名）。
+const int _minBodyChars = 120;
+
 /// 抓网页正文：只允许 http/https，限 2 MB / [maxChars] 字，脚本样式全 strip。
 Future<String> fetchWebText(String url, {int maxChars = 6000}) async {
   final uri = Uri.tryParse(url.trim());
@@ -78,6 +138,18 @@ Future<String> fetchWebText(String url, {int maxChars = 6000}) async {
   final text = htmlToText(body);
   if (text.trim().isEmpty) {
     throw const WebUnavailable('页面没有可读正文（可能需要登录或只有脚本）');
+  }
+  if (text.trim().length < _minBodyChars) {
+    // 百度百科等站点对抓取只回站名，别把「百度百科」4 个字当成正文。
+    throw const WebUnavailable('正文太短（多为反爬或登录墙），改用搜索摘要');
+  }
+  // JS 单页应用抓下来常只剩标题重复（如「动手学深度学习」刷屏），按段落数再挡一次。
+  final paragraphs = text
+      .split('\n')
+      .where((line) => line.trim().length >= 20)
+      .length;
+  if (paragraphs < 2) {
+    throw const WebUnavailable('正文像是脚本渲染的空壳（只有标题重复），改用搜索摘要');
   }
   return text.length <= maxChars ? text : '${text.substring(0, maxChars)}…';
 }
