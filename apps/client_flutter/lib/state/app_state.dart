@@ -38,7 +38,10 @@ import '../data/entry_repository.dart';
 import '../data/markdown_io.dart';
 import '../data/meta_repository.dart';
 import '../data/models.dart';
+import '../data/note_links.dart';
 import '../data/tag_repository.dart';
+import '../ui/md_fix/md_link_store.dart';
+import '../ui/md_fix/md_links.dart';
 import 'appearance.dart';
 import 'library_controller.dart';
 import 'model_settings.dart';
@@ -153,6 +156,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
     models.addListener(notifyListeners);
     ragController.addListener(notifyListeners);
     libraries.addListener(notifyListeners);
+    mdLinks = MdLinkStore(db.raw);
+    _ensureLinkSchema();
   }
 
   @override
@@ -165,6 +170,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
   @override
   AttachmentStore store;
   MarkdownIo markdownIo;
+
+  /// 库级 wiki 链接索引（`note_link` 表），反链/断链/跨日记 `[[ ]]` 都走它。
+  late MdLinkStore mdLinks;
 
   /// 外观独立 notifier：MaterialApp 只监听它，高频 notify 不重建整树。
   late final AppearanceSettings appearance;
@@ -386,6 +394,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
     );
     dataRootPath = rootPath;
     dataRootNotice = AppPaths.fallbackReason;
+    mdLinks = MdLinkStore(database.raw);
+    _linkIndexReady = false;
+    _ensureLinkSchema();
     ragController.rebind(
       libraryRoot: libraryPath,
       entries: entryRepo,
@@ -406,7 +417,108 @@ class AppState extends ChangeNotifier implements LibraryHost {
     _attachmentCounts = const <String, int>{};
   }
 
-  // ───────────────────────────── 附件笔记 / 移除 ─────────────────────────────
+  // ───────────────────────────── 库级 wiki 索引 ─────────────────────────────
+
+  bool _linkIndexReady = false;
+
+  void _ensureLinkSchema() {
+    try {
+      mdLinks.ensureSchema();
+    } on Object catch (error) {
+      _lastError = '链接索引初始化失败：$error';
+    }
+  }
+
+  /// 首次启用（或索引被清空）时全量重建：主笔记正文 + 所有 `.md` 子笔记。
+  ///
+  /// 失败不影响记日记本身，只在下次 refresh 时重试。
+  void rebuildLinkIndex() {
+    try {
+      final entries = <({String entryId, String body})>[
+        for (final entry in entryRepo.query())
+          (entryId: entry.id, body: entry.bodyMd),
+      ];
+      final notes = <({String entryId, String noteRef, String body})>[];
+      for (final attachment in attachmentRepo.all()) {
+        if (!isNoteAttachment(attachment)) continue;
+        final text = attachmentText(attachment);
+        if (text == null) continue;
+        notes.add((
+          entryId: attachment.entryId,
+          noteRef: attachment.sha256,
+          body: text,
+        ));
+      }
+      mdLinks.reindexAll(entries: entries, notes: notes);
+      _linkIndexReady = true;
+    } on Object catch (error) {
+      _lastError = '链接索引重建失败：$error';
+    }
+  }
+
+  void _reindexEntryLinks(String entryId, String body) {
+    if (!_linkIndexReady) return;
+    try {
+      mdLinks.reindexEntry(entryId: entryId, body: body);
+    } on Object catch (_) {
+      // 索引坏了不影响正文，下次 rebuildLinkIndex 会自愈。
+    }
+  }
+
+  void _reindexNoteLinks(String entryId, String noteSha, String body) {
+    if (!_linkIndexReady) return;
+    try {
+      mdLinks.reindexNote(
+        entryId: entryId,
+        noteRef: noteSha,
+        body: body,
+      );
+    } on Object catch (_) {}
+  }
+
+  /// 跨日记 `[[slug]]` 解析：子笔记优先，其次日记标题。
+  MdSlugTarget? resolveSlug(String slug) {
+    try {
+      return mdLinks.resolveSlug(slug);
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// `[[` 补全的候选池：全库日记标题 + 全库 `.md` 子笔记文件名。
+  List<String> wikiCandidates() {
+    final slugs = <String>{};
+    for (final entry in entryRepo.query()) {
+      if (entry.title.trim().isEmpty) continue;
+      slugs.add(normalizeSlug(entry.title));
+    }
+    for (final attachment in attachmentRepo.all()) {
+      if (!isNoteAttachment(attachment)) continue;
+      slugs.add(noteSlugOf(attachment.filename));
+    }
+    return slugs.toList()..sort();
+  }
+
+  /// 谁引用了这篇（主笔记按标题 slug，子笔记按文件名 slug）。
+  List<MdBacklinkRow> backlinksOf(String slug, {String? excludeEntryId}) {
+    try {
+      return mdLinks.backlinksOf(slug, excludeEntryId: excludeEntryId);
+    } on Object catch (_) {
+      return const <MdBacklinkRow>[];
+    }
+  }
+
+  /// 断链清单（目标不存在的 `[[ ]]`）。
+  List<String> brokenWikiSlugs() {
+    try {
+      return mdLinks.brokenSlugs();
+    } on Object catch (_) {
+      return const <String>[];
+    }
+  }
+
+  /// 指定日记的正文（跨日记嵌入用）。
+  String? entryBodyOf(String entryId) => entryRepo.findById(entryId)?.bodyMd;
 
   /// 读取 md 附件正文。
   String? attachmentText(Attachment attachment) {
@@ -459,6 +571,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
       body = '${entry.bodyMd.trimRight()}\n- [$filename](assets/${blob.sha256}.md)\n';
     }
     entryRepo.saveContent(entry.id, body: body);
+    // 子笔记正文与主笔记（新增/改名后的链接行）都进链接索引。
+    _reindexNoteLinks(entry.id, blob.sha256, text);
+    _reindexEntryLinks(entry.id, body);
     // 编辑会生成新 blob，旧 blob 不再被引用：顺手清理。
     attachmentRepo.deleteUnreferencedBlobs();
     await refresh();
@@ -476,8 +591,14 @@ class AppState extends ChangeNotifier implements LibraryHost {
         '(- )?!?\\[[^\\]\\n]*\\]\\(assets/${attachment.sha256}[^)\\n]*\\)\\n?',
       );
       final body = fresh.bodyMd.replaceAll(ref, '');
-      if (body != fresh.bodyMd) entryRepo.saveContent(entry.id, body: body);
+      if (body != fresh.bodyMd) {
+        entryRepo.saveContent(entry.id, body: body);
+        _reindexEntryLinks(entry.id, body);
+      }
     }
+    try {
+      mdLinks.deleteEntry(entry.id);
+    } on Object catch (_) {}
     attachmentRepo.deleteUnreferencedBlobs();
     await refresh();
     ragController.scheduleReindex(entry.id);
@@ -840,6 +961,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   @override
   Future<void> refresh() async {
+    if (!_linkIndexReady) rebuildLinkIndex();
     _entries
       ..clear()
       ..addAll(entryRepo.query(keyword: _query, tag: _tagFilter));
@@ -991,6 +1113,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
     notifyListeners();
     try {
       final saved = entryRepo.saveContent(id, title: title, body: body);
+      // 链接索引跟着正文走；索引坏了吞掉异常，正文已落库。
+      _reindexEntryLinks(saved.id, saved.bodyMd);
       // 只有写成功才清 pending：失败时必须保留，下一次 flush（输入/切走/Ctrl+S/
       // 关窗）会自动重试，否则一次写库失败就等于静默丢稿。
       _pendingId = null;
@@ -1032,6 +1156,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
   Future<void> purgeEntry(Entry entry) async {
     attachmentRepo.deleteByEntry(entry.id);
     entryRepo.purge(entry.id);
+    try {
+      mdLinks.deleteEntry(entry.id);
+    } on Object catch (_) {}
     if (_selected?.id == entry.id) _selected = null;
     await collectGarbage();
     await refresh();

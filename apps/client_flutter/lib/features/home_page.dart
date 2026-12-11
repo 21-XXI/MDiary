@@ -561,6 +561,19 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (id != null) unawaited(state.flushNow());
         setState(() => _activeChildId = id);
       },
+      onOpenEntry: (entryId, {String? childId}) {
+        // 跨日记 wiki / 反链跳转：先切日记，再指定要就地打开的第 2 级。
+        if (!mounted) return;
+        final target = state.allEntries
+            .where((candidate) => candidate.id == entryId)
+            .toList();
+        if (target.isEmpty) return;
+        unawaited(() async {
+          await state.select(target.first);
+          if (!mounted) return;
+          setState(() => _activeChildId = childId);
+        }());
+      },
     );
   }
 

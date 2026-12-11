@@ -9,7 +9,7 @@ import '../rag/rag_chat_store.dart';
 import '../rag/rag_service.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
-import '../ui/markdown_view.dart';
+import '../ui/md_fix/md_view_plus.dart';
 import '../ui/widgets.dart';
 
 /// RAG 独立界面（2.0.7）：问答 / 日报 / 档案。
@@ -555,7 +555,7 @@ class _RagPageState extends State<RagPage>
                               title: '选一篇日报',
                               description: '左边选日期，右边看内容',
                             )
-                          : MarkdownView(
+                          : MarkdownViewPlus(
                               data: _reportMarkdown!,
                               resolveLocalPath: (_) => null,
                               padding: const EdgeInsets.fromLTRB(
@@ -680,7 +680,7 @@ class _RagPageState extends State<RagPage>
         ),
         const Divider(height: 1),
         Expanded(
-          child: MarkdownView(
+          child: MarkdownViewPlus(
             data: _soul!,
             resolveLocalPath: (_) => null,
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 48),

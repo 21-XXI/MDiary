@@ -11,7 +11,9 @@ import '../data/models.dart';
 import '../data/note_links.dart';
 import '../state/app_state.dart';
 import '../modules/block_edit.dart';
-import '../ui/markdown_view.dart';
+import '../ui/md_fix/md_autocomplete.dart';
+import '../ui/md_fix/md_links.dart';
+import '../ui/md_fix/md_view_plus.dart';
 import '../ui/emoji_picker.dart';
 import '../ui/markdown_editor.dart';
 import '../ui/symbol_palette.dart';
@@ -28,6 +30,7 @@ class EntryEditorPage extends StatefulWidget {
     required this.entry,
     this.activeChildId,
     this.onSelectLevel,
+    this.onOpenEntry,
   });
 
   final AppState state;
@@ -38,6 +41,9 @@ class EntryEditorPage extends StatefulWidget {
 
   /// 切换层级：传子笔记 id 就地打开，传 null 回到主笔记。
   final ValueChanged<String?>? onSelectLevel;
+
+  /// 跨日记跳转（`[[其它日记]]` / 反链点击用）：切到那篇，可顺带打开它的子笔记。
+  final void Function(String entryId, {String? childId})? onOpenEntry;
 
   @override
   State<EntryEditorPage> createState() => _EntryEditorPageState();
@@ -182,45 +188,78 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   void _onBodyChanged(String value) {
     _state.draftChanged(body: value);
-    // wiki 补全触发：行尾未闭合的 `[[前缀`。
-    final trigger = RegExp(r'\[\[([^\]\n]*)$').firstMatch(value);
-    _wikiQuery = trigger?.group(1);
+    // wiki 补全触发：光标前未闭合的 `[[前缀`（库级候选，代码块内不弹）。
+    final cursor = _bodyController.selection.baseOffset;
+    _wikiTrigger = detectWikiTrigger(value, cursor < 0 ? value.length : cursor);
     setState(() {});
   }
 
-  String? _wikiQuery;
+  MdWikiTrigger? _wikiTrigger;
 
+  /// 跨日记嵌入：库级解析，子笔记优先，其次日记正文。
   String? _resolveNoteText(String slug) {
-    final note = noteBySlug(_attachments, slug);
-    if (note == null) return null;
-    return _state.attachmentText(note);
+    final target = _state.resolveSlug(slug);
+    if (target == null) return null;
+    if (target.isNote) {
+      final attachment = _state.attachmentById(target.attachmentId);
+      if (attachment == null) return null;
+      return _state.attachmentText(attachment);
+    }
+    return _state.entryBodyOf(target.entryId);
   }
 
-  List<Attachment> get _wikiSuggestions {
-    final query = _wikiQuery;
-    if (query == null) return const <Attachment>[];
-    return <Attachment>[
-      for (final attachment in _attachments)
-        if (isNoteAttachment(attachment) &&
-            noteSlug(attachment.filename).contains(query))
-          attachment,
+  List<String> get _wikiSuggestions {
+    final trigger = _wikiTrigger;
+    if (trigger == null) return const <String>[];
+    return <String>[
+      for (final item
+          in rankWikiCandidates(trigger.query, _state.wikiCandidates()))
+        item.slug,
     ];
   }
 
   void _insertWiki(String slug) {
-    final value = _bodyController.text;
-    final trigger = RegExp(r'\[\[([^\]\n]*)$').firstMatch(value);
+    final trigger = _wikiTrigger;
     if (trigger == null) return;
-    final next = value.replaceRange(trigger.start, trigger.end, '[[$slug]]');
-    _bodyController.text = next;
-    _wikiQuery = null;
-    _onBodyChanged(next);
+    final cursor = _bodyController.selection.baseOffset;
+    final result = applyWikiCompletion(
+      text: _bodyController.text,
+      cursor: cursor < 0 ? _bodyController.text.length : cursor,
+      trigger: trigger,
+      slug: slug,
+    );
+    _bodyController.value = TextEditingValue(
+      text: result.text,
+      selection: TextSelection.collapsed(offset: result.cursor),
+    );
+    _wikiTrigger = null;
+    _onBodyChanged(result.text);
+    _bodyFocus.requestFocus();
   }
 
-  /// wiki 补全条：输入 `[[` 时列出匹配子笔记，点选插入闭合链接。
+  /// wiki 点击：库级解析（子笔记 / 别篇日记），解析不到给「目标不存在」提示。
+  void _onWikiLink(String slug, String? heading) {
+    final target = _state.resolveSlug(slug);
+    if (target == null) {
+      _showMessage('链接目标不存在：[[$slug]]');
+      return;
+    }
+    if (target.isNote) {
+      if (target.entryId == widget.entry.id) {
+        widget.onSelectLevel?.call(target.attachmentId);
+      } else {
+        widget.onOpenEntry?.call(target.entryId, childId: target.attachmentId);
+      }
+      return;
+    }
+    if (target.entryId == widget.entry.id) return;
+    widget.onOpenEntry?.call(target.entryId);
+  }
+
+  /// wiki 补全条：输入 `[[` 时列出全库匹配项，点选插入闭合链接。
   Widget _buildWikiBar(BuildContext context) {
     final suggestions = _wikiSuggestions;
-    if (_wikiQuery == null || suggestions.isEmpty) {
+    if (_wikiTrigger == null || suggestions.isEmpty) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
@@ -232,11 +271,11 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         spacing: 6,
         runSpacing: 4,
         children: <Widget>[
-          Text('[[ 补全', style: theme.textTheme.labelSmall),
-          for (final note in suggestions.take(8))
+          Text('[[ 全库补全', style: theme.textTheme.labelSmall),
+          for (final slug in suggestions.take(8))
             ActionChip(
-              label: Text(noteSlug(note.filename)),
-              onPressed: () => _insertWiki(noteSlug(note.filename)),
+              label: Text(slug),
+              onPressed: () => _insertWiki(slug),
             ),
         ],
       ),
@@ -361,14 +400,9 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   }
 
   void _onOpenReference(String reference) {
-    // wiki 内链 / 嵌入卡片打开：[[slug]] → 子笔记。
+    // wiki 内链 / 嵌入卡片打开：`[[slug]]` 走库级解析（子笔记或别篇日记）。
     if (reference.startsWith('wiki:')) {
-      final note = noteBySlug(_attachments, reference.substring(5));
-      if (note != null) {
-        widget.onSelectLevel?.call(note.id);
-        return;
-      }
-      _showMessage('子笔记不存在：${reference.substring(5)}');
+      _onWikiLink(reference.substring(5), null);
       return;
     }
     // 三级架构内链：子 md 在应用内打开编辑，不丢给系统编辑器。
@@ -479,7 +513,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         const Divider(height: 1),
         Expanded(
           child: _childPreview
-              ? MarkdownView(
+              ? MarkdownViewPlus(
                   data: controller.text,
                   resolveLocalPath: _resolveReference,
                   emoji: _state.emojiMap,
@@ -738,9 +772,92 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
             ),
           ),
           _buildTagStrip(context),
+          _buildBacklinkBar(context),
         ],
       ),
     );
+  }
+
+  /// 反链条：谁在别处引用过这篇（或当前子笔记），点一下跳过去。
+  ///
+  /// slug 口径与预览一致：主笔记用标题，子笔记用文件名去扩展名。
+  Widget _buildBacklinkBar(BuildContext context) {
+    final note = _child;
+    final slug = note == null
+        ? normalizeSlug(widget.entry.title)
+        : noteSlugOf(note.filename);
+    if (slug.isEmpty) return const SizedBox.shrink();
+    final rows = _state.backlinksOf(slug, excludeEntryId: widget.entry.id);
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.35),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.link, size: 14, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Text(
+            '被引用 ${rows.length} 处',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: <Widget>[
+                for (final row in rows.take(6))
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      row.hits > 1 ? '${row.label} ×${row.hits}' : row.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    tooltip: row.excerpt,
+                    onPressed: () {
+                      if (row.entryId == widget.entry.id) {
+                        final attachment = _noteOfEntryByFilename(row.noteFilename);
+                        if (attachment != null) {
+                          widget.onSelectLevel?.call(attachment.id);
+                        }
+                        return;
+                      }
+                      final childId = row.fromNote
+                          ? _noteIdInEntry(row.entryId, row.noteFilename)
+                          : null;
+                      widget.onOpenEntry?.call(row.entryId, childId: childId);
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 本篇内按文件名找子笔记（反链点击「同篇」时用）。
+  Attachment? _noteOfEntryByFilename(String filename) {
+    for (final attachment in _attachments) {
+      if (!isNoteAttachment(attachment)) continue;
+      if (attachment.filename == filename) return attachment;
+    }
+    return null;
+  }
+
+  /// 别篇里按文件名找子笔记 id（反链跨日记跳转用）。
+  String? _noteIdInEntry(String entryId, String filename) {
+    for (final attachment in _state.attachmentsOf(entryId)) {
+      if (!isNoteAttachment(attachment)) continue;
+      if (attachment.filename == filename) return attachment.id;
+    }
+    return null;
   }
 
   Widget _buildBody(BuildContext context) {
@@ -748,7 +865,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       case EditorMode.edit:
         return _buildEditor(context);
       case EditorMode.preview:
-        return MarkdownView(
+        return MarkdownViewPlus(
           data: _bodyController.text,
           resolveLocalPath: _resolveReference,
           emoji: _state.emojiMap,
@@ -757,6 +874,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           onModuleChanged: _onModuleChanged,
           onTaskToggle: _onTaskToggle,
           resolveNote: _resolveNoteText,
+          onWikiLink: _onWikiLink,
         );
       case EditorMode.split:
         return Row(
@@ -764,7 +882,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
             Expanded(child: _buildEditor(context)),
             const VerticalDivider(width: 1),
             Expanded(
-              child: MarkdownView(
+              child: MarkdownViewPlus(
                 data: _bodyController.text,
                 resolveLocalPath: _resolveReference,
                 emoji: _state.emojiMap,
@@ -773,6 +891,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                 onModuleChanged: _onModuleChanged,
                 onTaskToggle: _onTaskToggle,
                 resolveNote: _resolveNoteText,
+                onWikiLink: _onWikiLink,
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 48),
               ),
             ),

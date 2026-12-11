@@ -21,7 +21,7 @@ import 'package:mdiary/features/star_map/cosmos_layout.dart';
 import 'package:mdiary/features/star_map/star_map_page.dart';
 import 'package:mdiary/features/star_map/star_map_layout.dart';
 import 'package:mdiary/state/app_state.dart';
-import 'package:mdiary/ui/markdown_view.dart';
+import 'package:mdiary/ui/md_fix/md_view_plus.dart';
 import 'package:mdiary/ui/month_calendar.dart';
 import 'package:mdiary/ui/widgets.dart';
 import 'package:sqlite3/open.dart';
@@ -167,7 +167,7 @@ void main() {
     await tester.tap(find.text('预览'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(MarkdownView), findsOneWidget);
+    expect(find.byType(MarkdownViewPlus), findsOneWidget);
     expect(find.textContaining('粗体'), findsWidgets);
   }, skip: skipWidgetTests);
 
