@@ -1379,9 +1379,7 @@ class _ModelsCard extends StatelessWidget {
 
   Future<void> _edit(BuildContext context, {ModelProfile? existing}) async {
     final nameController = TextEditingController(text: existing?.name ?? '');
-    final baseController = TextEditingController(
-      text: existing?.baseUrl ?? '',
-    );
+    final baseController = TextEditingController(text: existing?.baseUrl ?? '');
     final modelController = TextEditingController(
       text: existing?.model ?? 'qwen3-8b',
     );
@@ -1441,7 +1439,8 @@ class _ModelsCard extends StatelessWidget {
                     setDialogState(() {
                       provider = value;
                       // 带冒号的模型名（如 qwen3:8b）切到内置时换成目录默认名
-                      if (value == 'llama' && modelController.text.contains(':')) {
+                      if (value == 'llama' &&
+                          modelController.text.contains(':')) {
                         modelController.text = 'qwen3-8b';
                       }
                     });
@@ -1453,12 +1452,16 @@ class _ModelsCard extends StatelessWidget {
                     width: double.infinity,
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: Theme.of(dialogContext).colorScheme.surfaceContainerHighest,
+                      color: Theme.of(dialogContext)
+                          .colorScheme
+                          .surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
                       '随程序内置 llama-server，自动探测并选择后端：'
                       'CUDA → Vulkan → CPU（GPU 加速，启动失败逐级降级）。\n'
+                      'NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动下载'
+                      '（约 915 MB，断点续传；失败降级 Vulkan/CPU）。\n'
                       '默认模型：qwen3-8b（对话/生成）、bge-m3（向量），'
                       '首次使用自动下载（约 4.7 / 1.1 GB，断点续传，国内走镜像）。\n'
                       '也可把任意 GGUF 放到 llama/models/ 后填文件名。',

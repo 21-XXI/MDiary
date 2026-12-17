@@ -75,8 +75,9 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 | `MDiary-1.0.0-windows-x64.msi` | 想要安装体验 | per-user 安装到 `%LOCALAPPDATA%\MDiary`，开始菜单快捷方式，支持覆盖安装/卸载 |
 | `MDiary-1.0.0-windows-x64.zip` | 绿色便携 | 解压即用，数据默认在程序旁 `MDiaryData\`，整个文件夹可搬走 |
 
-两个包都**内置 CPU / Vulkan / CUDA 三个 AI 后端**（约 986 MB）：NVIDIA 显卡开箱加速，
-无需另装增强包；引擎按 CUDA → Vulkan → CPU 自动探测。
+两个包内置 CPU + Vulkan 后端（约 71 MB）。**NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动按需下载**
+（约 915 MB，断点续传，同样作为 Release 资产提供）；下载失败/断网自动降级 Vulkan → CPU。
+引擎按 CUDA → Vulkan → CPU 自动探测。
 
 > ⚠️ 安装包为**自签名**：首次运行 Windows SmartScreen 会提示「未知发布者」，
 > 选择「仍要运行」即可（介意者用 zip 绿色版）。校验和见发布页 / `SHA256SUMS.txt`。

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../core/app_paths.dart';
+import 'llama_cuda.dart';
 import 'llama_models.dart';
 
 /// 内置推理后端：按硬件自动挑，启动失败逐级降级（CUDA → Vulkan → CPU）。
@@ -89,12 +90,18 @@ List<String> buildLlamaServerArgs({
 }) {
   final ctx = ctxSize > 0 ? ctxSize : 4096;
   return <String>[
-    '--model', modelPath,
-    '--host', '127.0.0.1',
-    '--port', '$port',
-    '--alias', alias,
-    '--ctx-size', '$ctx',
-    '--n-gpu-layers', backend.usesGpu ? '999' : '0',
+    '--model',
+    modelPath,
+    '--host',
+    '127.0.0.1',
+    '--port',
+    '$port',
+    '--alias',
+    alias,
+    '--ctx-size',
+    '$ctx',
+    '--n-gpu-layers',
+    backend.usesGpu ? '999' : '0',
     '--no-webui',
     if (embeddings) ...<String>[
       '--embeddings',
@@ -106,12 +113,15 @@ List<String> buildLlamaServerArgs({
   ];
 }
 
-typedef LlamaProcessSpawner =
-    Future<Process> Function(
-      String executable,
-      List<String> arguments,
-      String workingDirectory,
-    );
+typedef LlamaProcessSpawner = Future<Process> Function(
+  String executable,
+  List<String> arguments,
+  String workingDirectory,
+);
+
+/// CUDA 后端按需补全：默认从 GitHub Releases 下载增强包并解压；
+/// 测试可注入假实现。抛错表示这次补全失败（引擎随后继续用 Vulkan/CPU）。
+typedef CudaBackendProvisioner = Future<void> Function(LlamaEngine engine);
 
 /// 内置 llama.cpp 引擎：管理随程序分发的 llama-server 子进程。
 ///
@@ -131,11 +141,13 @@ class LlamaEngine {
   LlamaEngine({
     List<LlamaBackend> Function()? hardwareProbe,
     LlamaProcessSpawner? spawner,
+    CudaBackendProvisioner? cudaProvisioner,
     String? root,
     Duration? readyTimeout,
     void Function(String line)? log,
   }) : _hardwareProbe = hardwareProbe ?? detectLlamaBackends,
        _spawner = spawner ?? _spawn,
+       _cudaProvisioner = cudaProvisioner ?? _provisionCudaFromRelease,
        _rootOverride = root,
        _readyTimeout = readyTimeout ?? const Duration(seconds: 240),
        _log = log ?? _silent;
@@ -145,6 +157,7 @@ class LlamaEngine {
 
   final List<LlamaBackend> Function() _hardwareProbe;
   final LlamaProcessSpawner _spawner;
+  final CudaBackendProvisioner _cudaProvisioner;
   final String? _rootOverride;
   final Duration _readyTimeout;
   final void Function(String line) _log;
@@ -154,14 +167,41 @@ class LlamaEngine {
   /// 同一模型的并发下载去重（对话与向量同时首启时只下一份）。
   final Map<String, Future<String>> _downloads = <String, Future<String>>{};
 
+  /// CUDA 增强包并发补全去重（对话与向量同时首启只下一份）。
+  Future<void>? _cudaProvisioning;
+
+  static Future<void> _provisionCudaFromRelease(LlamaEngine engine) =>
+      CudaBackendDownloader(log: engine._log).downloadAndInstall(engine.root);
+
+  /// 检测到 NVIDIA 显卡（有 nvcuda.dll）但缺 CUDA 后端时，像模型一样按需下载
+  /// 增强包（约 915 MB，断点续传）。失败不阻断：继续用 Vulkan/CPU。
+  Future<void> _ensureCudaBackend() async {
+    if (!Platform.isWindows) return;
+    if (!_hardwareProbe().contains(LlamaBackend.cuda)) return;
+    if (File(binaryPath(LlamaBackend.cuda)).existsSync()) return;
+    final pending = _cudaProvisioning ??= () async {
+      _log('llama-engine: 检测到 NVIDIA 显卡但缺 CUDA 后端，开始按需下载增强包…');
+      try {
+        await _cudaProvisioner(this);
+      } on Object catch (error) {
+        _log('llama-engine: CUDA 后端按需下载失败（$error），本次使用 Vulkan/CPU');
+      } finally {
+        _cudaProvisioning = null;
+      }
+    }();
+    await pending;
+  }
+
   /// 模型文件就位：已有直接用；目录内的走按需下载（.part 续传）。
   Future<String> _ensureModelFile(String model) {
     final existing = resolveModelFile(model);
     if (existing != null) return Future<String>.value(existing);
     final spec = llamaModelSpecFor(model)!; // preflight 已保证目录内
     return _downloads.putIfAbsent(spec.fileName, () async {
-      _log('llama-engine: 首次使用 ${spec.key}，按需下载 ${spec.label}'
-          '（约 ${spec.sizeLabel}）…');
+      _log(
+        'llama-engine: 首次使用 ${spec.key}，按需下载 ${spec.label}'
+        '（约 ${spec.sizeLabel}）…',
+      );
       try {
         return await LlamaModelDownloader(log: _log).download(spec, modelsDir);
       } on LlamaModelUnavailable catch (error) {
@@ -266,6 +306,7 @@ class LlamaEngine {
     final problem = preflight(model);
     if (problem != null) throw LlamaUnavailable(problem);
     final modelFile = await _ensureModelFile(model);
+    await _ensureCudaBackend();
 
     final backends = availableBackends();
     final preferred = _preferred;
@@ -285,7 +326,9 @@ class LlamaEngine {
         );
         _servers[key] = running;
         _preferred = backend;
-        _log('llama-engine: $model 已就绪（${backend.label}，端口 ${running.handle.port}）');
+        _log(
+          'llama-engine: $model 已就绪（${backend.label}，端口 ${running.handle.port}）',
+        );
         return running.handle;
       } on Object catch (error) {
         failures.add('${backend.label}：$error');
@@ -368,8 +411,7 @@ class LlamaEngine {
     required _TailBuffer tail,
   }) async {
     final deadline = DateTime.now().add(_readyTimeout);
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 2);
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     try {
       while (DateTime.now().isBefore(deadline)) {
         if (!isAlive()) {
@@ -389,9 +431,7 @@ class LlamaEngine {
         }
         await Future<void>.delayed(const Duration(milliseconds: 400));
       }
-      throw LlamaUnavailable(
-        '等待模型加载超时（${_readyTimeout.inSeconds} 秒）',
-      );
+      throw LlamaUnavailable('等待模型加载超时（${_readyTimeout.inSeconds} 秒）');
     } finally {
       client.close(force: true);
     }

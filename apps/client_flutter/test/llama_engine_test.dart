@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdiary/rag/embedder.dart';
+import 'package:mdiary/rag/llama_cuda.dart';
 import 'package:mdiary/rag/llama_engine.dart';
 import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/model_runtime.dart';
@@ -56,7 +57,10 @@ void main() {
     final root = temp.path;
     Directory(p.join(root, 'models')).createSync(recursive: true);
     File(p.join(root, 'models', 'bge-m3.gguf')).writeAsStringSync('x');
-    final engine = LlamaEngine(root: root, hardwareProbe: () => [LlamaBackend.cpu]);
+    final engine = LlamaEngine(
+      root: root,
+      hardwareProbe: () => [LlamaBackend.cpu],
+    );
 
     expect(engine.resolveModelFile('bge-m3'), isNotNull);
     expect(engine.resolveModelFile('bge-m3.gguf'), isNotNull);
@@ -105,8 +109,7 @@ void main() {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
       servers.add(server);
       server.listen((request) async {
-        request.response.statusCode =
-            request.uri.path == '/health' ? 200 : 404;
+        request.response.statusCode = request.uri.path == '/health' ? 200 : 404;
         await request.response.close();
       });
       return _FakeProcess();
@@ -123,7 +126,11 @@ void main() {
       final calls = <String>[];
       final engine = LlamaEngine(
         root: root.path,
-        hardwareProbe: () => [LlamaBackend.cuda, LlamaBackend.vulkan, LlamaBackend.cpu],
+        hardwareProbe: () => [
+          LlamaBackend.cuda,
+          LlamaBackend.vulkan,
+          LlamaBackend.cpu,
+        ],
         readyTimeout: const Duration(seconds: 10),
         spawner: (exe, args, wd) {
           calls.add(p.basename(p.dirname(exe)));
@@ -162,6 +169,87 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('CUDA 后端按需补全', () {
+    late List<HttpServer> servers;
+    late Directory root;
+
+    setUp(() {
+      servers = <HttpServer>[];
+      root = Directory(p.join(temp.path, 'cuda_engine'))..createSync();
+      Directory(p.join(root.path, 'models')).createSync();
+      File(p.join(root.path, 'models', 'm.gguf')).writeAsStringSync('x');
+      // 精简包：只有 vulkan + cpu，没有 cuda。
+      for (final backend in <String>['vulkan', 'cpu']) {
+        final dir = Directory(p.join(root.path, 'bin', backend))
+          ..createSync(recursive: true);
+        File(p.join(dir.path, 'llama-server.exe')).writeAsStringSync('x');
+      }
+    });
+
+    tearDown(() async {
+      for (final server in servers) {
+        await server.close(force: true);
+      }
+    });
+
+    Future<Process> spawnOk(
+      String exe,
+      List<String> args,
+      String workingDirectory,
+    ) async {
+      final port = int.parse(args[args.indexOf('--port') + 1]);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+      servers.add(server);
+      server.listen((request) async {
+        request.response.statusCode = request.uri.path == '/health' ? 200 : 404;
+        await request.response.close();
+      });
+      return _FakeProcess();
+    }
+
+    test('NVIDIA 显卡缺 CUDA 后端：先按需补全，再选中 CUDA', () async {
+      var provisioned = 0;
+      final engine = LlamaEngine(
+        root: root.path,
+        hardwareProbe: () => [
+          LlamaBackend.cuda,
+          LlamaBackend.vulkan,
+          LlamaBackend.cpu,
+        ],
+        readyTimeout: const Duration(seconds: 10),
+        cudaProvisioner: (e) async {
+          provisioned++;
+          final dir = Directory(p.join(e.root, 'bin', 'cuda'))
+            ..createSync(recursive: true);
+          File(p.join(dir.path, 'llama-server.exe')).writeAsStringSync('x');
+        },
+        spawner: spawnOk,
+      );
+      final handle = await engine.ensure('m');
+      expect(provisioned, 1);
+      expect(handle.backend, LlamaBackend.cuda);
+      await engine.stopAll();
+    });
+
+    test('CUDA 补全失败：不阻断启动，降级 Vulkan', () async {
+      final engine = LlamaEngine(
+        root: root.path,
+        hardwareProbe: () => [
+          LlamaBackend.cuda,
+          LlamaBackend.vulkan,
+          LlamaBackend.cpu,
+        ],
+        readyTimeout: const Duration(seconds: 10),
+        cudaProvisioner: (e) async =>
+            throw const CudaAddonUnavailable('离线，下不到'),
+        spawner: spawnOk,
+      );
+      final handle = await engine.ensure('m');
+      expect(handle.backend, LlamaBackend.vulkan);
+      await engine.stopAll();
     });
   });
 
@@ -213,7 +301,10 @@ void main() {
     });
 
     test('LlamaEmbedder：/v1/embeddings → L2 归一化向量', () async {
-      final embedder = LlamaEmbedder(model: 'm', engine: _FakeEngine(server.port));
+      final embedder = LlamaEmbedder(
+        model: 'm',
+        engine: _FakeEngine(server.port),
+      );
       final vectors = await embedder.embed(<String>['甲', '乙']);
       expect(vectors.length, 2);
       expect(embedder.dimension, 3);
@@ -302,9 +393,6 @@ class _FakeEngine extends LlamaEngine {
     String model, {
     bool embeddings = false,
     int ctxSize = 0,
-  }) async => LlamaServerHandle(
-    backend: LlamaBackend.cpu,
-    model: model,
-    port: port,
-  );
+  }) async =>
+      LlamaServerHandle(backend: LlamaBackend.cpu, model: model, port: port);
 }

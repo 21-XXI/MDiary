@@ -69,6 +69,93 @@ class LlamaModelUnavailable implements Exception {
   String toString() => message;
 }
 
+/// 通用可续传单源下载：`Range` 续接（206 追加 / 200 重写）、停滞看门狗、进度日志。
+/// 返回最终落盘字节数；源不支持续传时从头写。模型与 CUDA 增强包共用。
+Future<int> downloadResumableFrom({
+  required String url,
+  required File part,
+  required int expectedBytes,
+  required Duration stallTimeout,
+  required String logScope,
+  required String label,
+  required void Function(String line) log,
+}) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+  IOSink? sink;
+  Timer? watchdog;
+  var received = part.existsSync() ? part.lengthSync() : 0;
+  var lastReport = received;
+  try {
+    final request = await client.getUrl(Uri.parse(url));
+    request.followRedirects = true;
+    if (received > 0) {
+      request.headers.set('Range', 'bytes=$received-');
+    }
+    final response = await request.close().timeout(const Duration(seconds: 60));
+    if (response.statusCode == 200) {
+      // 源不支持续传：从头来
+      received = 0;
+      sink = part.openWrite();
+    } else if (response.statusCode == 206) {
+      sink = part.openWrite(mode: FileMode.append);
+    } else {
+      await response.drain<void>();
+      throw LlamaModelUnavailable('HTTP ${response.statusCode}');
+    }
+    final done = Completer<void>();
+    void resetWatchdog() {
+      watchdog?.cancel();
+      watchdog = Timer(stallTimeout, () {
+        if (!done.isCompleted) {
+          done.completeError(
+            LlamaModelUnavailable('下载停滞（${stallTimeout.inSeconds} 秒无数据）'),
+          );
+        }
+      });
+    }
+
+    resetWatchdog();
+    late StreamSubscription<List<int>> subscription;
+    subscription = response.listen(
+      (bytes) {
+        sink!.add(bytes);
+        received += bytes.length;
+        resetWatchdog();
+        if (received - lastReport >= 256 * 1024 * 1024) {
+          lastReport = received;
+          final total = expectedBytes > 0 ? expectedBytes : received;
+          log(
+            '$logScope: $label '
+            '${(received * 100 / total).clamp(0, 100).toStringAsFixed(0)}% '
+            '（${(received / (1 << 20)).toStringAsFixed(0)} MB）',
+          );
+        }
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete();
+      },
+      onError: (Object error) {
+        if (!done.isCompleted) done.completeError(error);
+      },
+      cancelOnError: true,
+    );
+    try {
+      await done.future;
+    } finally {
+      watchdog?.cancel();
+      await subscription.cancel();
+    }
+    await sink.flush();
+    await sink.close();
+    sink = null;
+    return received;
+  } finally {
+    watchdog?.cancel();
+    await sink?.close();
+    client.close(force: true);
+  }
+}
+
 /// GGUF 下载器：`.part` 断点续传，Range 续接，停滞看门狗，逐源回退。
 class LlamaModelDownloader {
   LlamaModelDownloader({
@@ -100,7 +187,9 @@ class LlamaModelDownloader {
         return target.path;
       } on Object catch (error) {
         failures.add('${Uri.parse(url).host}：$error');
-        _log('llama-models: ${spec.fileName} 从 ${Uri.parse(url).host} 下载失败：$error');
+        _log(
+          'llama-models: ${spec.fileName} 从 ${Uri.parse(url).host} 下载失败：$error',
+        );
       }
     }
     throw LlamaModelUnavailable(
@@ -109,87 +198,16 @@ class LlamaModelDownloader {
     );
   }
 
-  Future<void> _downloadFrom(
-    String url,
-    File part,
-    LlamaModelSpec spec,
-  ) async {
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20);
-    IOSink? sink;
-    Timer? watchdog;
-    var received = part.existsSync() ? part.lengthSync() : 0;
-    var lastReport = received;
-    try {
-      final request = await client.getUrl(Uri.parse(url));
-      request.followRedirects = true;
-      if (received > 0) {
-        request.headers.set('Range', 'bytes=$received-');
-      }
-      final response = await request.close().timeout(
-        const Duration(seconds: 60),
-      );
-      if (response.statusCode == 200) {
-        // 源不支持续传：从头来
-        received = 0;
-        sink = part.openWrite();
-      } else if (response.statusCode == 206) {
-        sink = part.openWrite(mode: FileMode.append);
-      } else {
-        await response.drain<void>();
-        throw LlamaModelUnavailable('HTTP ${response.statusCode}');
-      }
-      final done = Completer<void>();
-      void resetWatchdog() {
-        watchdog?.cancel();
-        watchdog = Timer(stallTimeout, () {
-          if (!done.isCompleted) {
-            done.completeError(
-              const LlamaModelUnavailable('下载停滞（90 秒无数据）'),
-            );
-          }
-        });
-      }
-
-      resetWatchdog();
-      late StreamSubscription<List<int>> subscription;
-      subscription = response.listen(
-        (bytes) {
-          sink!.add(bytes);
-          received += bytes.length;
-          resetWatchdog();
-          if (received - lastReport >= 256 * 1024 * 1024) {
-            lastReport = received;
-            final total = spec.sizeBytes > 0 ? spec.sizeBytes : received;
-            _log(
-              'llama-models: ${spec.fileName} '
-              '${(received * 100 / total).clamp(0, 100).toStringAsFixed(0)}% '
-              '（${(received / (1 << 20)).toStringAsFixed(0)} MB）',
-            );
-          }
-        },
-        onDone: () {
-          if (!done.isCompleted) done.complete();
-        },
-        onError: (Object error) {
-          if (!done.isCompleted) done.completeError(error);
-        },
-        cancelOnError: true,
-      );
-      try {
-        await done.future;
-      } finally {
-        watchdog?.cancel();
-        await subscription.cancel();
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-    } finally {
-      watchdog?.cancel();
-      await sink?.close();
-      client.close(force: true);
-    }
+  Future<void> _downloadFrom(String url, File part, LlamaModelSpec spec) async {
+    await downloadResumableFrom(
+      url: url,
+      part: part,
+      expectedBytes: spec.sizeBytes,
+      stallTimeout: stallTimeout,
+      logScope: 'llama-models',
+      label: spec.fileName,
+      log: _log,
+    );
   }
 
   static void _silent(String line) {}

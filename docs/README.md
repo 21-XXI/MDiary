@@ -76,7 +76,7 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 - Git：Conventional Commits；`main` 受保护；提交前 `git add -p` / `git diff --staged` 自审，
   正文按 `.gitmessage` 五段（改动/原因/风险/验证/回滚）；**改代码/打包/配置的提交必须配
   `docs/reviews/YYYYMMDD-<topic>.md`**（纯文档提交可省略）。
-- 质量门槛：analyze 0 issue、test 全绿（v1.0.0 基线 **625**）、release 构建成功。
+- 质量门槛：analyze 0 issue、test 全绿（v1.0.0 基线 **629**）、release 构建成功。
 - 新增图标不用逐个验证树摇（build.ps1 已统一 `--no-tree-shake-icons`）。
 - 改蒸馏提示词：改 `skills/diary-distiller/SKILL.md`，verify 会自动重生成 `skill_prompts.g.dart`，
   **不要手改生成文件**。
@@ -91,7 +91,8 @@ powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 本版包含：关闭进托盘、MSI 安装包、主界面重排（左栏常驻三级导航 / 右缘 Agent 细条 /
 三栏拖拽调宽）、助手 skill 与权限对齐（命名三分 / 预设档位 / 脚本授权可记住 /
 工具循环三态）、附件组（`[[组:名]]`）与非图片嵌入渲染修复，以及 v2.12–v2.18
-累积改动（内置引擎唯一本地 AI、FTS5、历史快照、备份还原等）。625 tests 全绿。
+累积改动（内置引擎唯一本地 AI、FTS5、历史快照、备份还原等）。CUDA 后端首次使用 AI
+时按需下载（不随主包）。629 tests 全绿。
 
 **版本脉络**（细节见 `_archive/` 对应发布说明）：
 v2.9 三级架构 + MD 交互模块 + wiki 互链 + Agent 助手；v2.10 助手 harness / 找资料闭环 /
