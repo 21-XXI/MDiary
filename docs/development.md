@@ -54,8 +54,9 @@ powershell -ExecutionPolicy Bypass -File scripts\make-msi.ps1   # 自签名 MSI�
   SmartScreen 提示，属预期）。**不用 WiX light**：其临时目录 ACE 创建在本机高完整性
   进程下需要被禁用的特权；msilib 走 FCI + COM 无此问题。msilib 在 Python 3.13 移除，
   升级 Python 时需换方案。
-- 前置：`dist\llama\bin\{cpu,vulkan}` 已就位（`scripts\fetch-llama-server.ps1`）；
-  CUDA 增强包单独出（`-WithCuda` 可并入主包）。模型不随包分发。
+- 前置：`dist\llama\bin\{cpu,vulkan,cuda}` 已就位（`scripts\fetch-llama-server.ps1`）。
+  **CUDA 默认随主包**（2026-12-17 起，用户要求）；`-NoCuda` 出精简包并单独出 CUDA 增强包。
+  模型不随包分发。
 - 版本号唯一来源：`pubspec.yaml` 的 `version`，同步 `lib/core/app_info.dart`
   （`app_version_test.dart` 守着一致性）；Runner.rc 经 CMake 宏自动取四段版本。
 

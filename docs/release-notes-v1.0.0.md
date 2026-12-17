@@ -57,7 +57,7 @@
 - `flutter test`：**625 全绿**（含附件组、脚本授权、预设档位、非图片嵌入、
   计划链接语法、schema v6 迁移等新回归）
 - release 构建成功（21.9 MB 程序目录）
-- MSI 静默安装/卸载实测通过（`msiexec /qn`，临时目录，140 文件齐全）
+- MSI 静默安装/卸载实测通过（`msiexec /qn`，临时目录，185 文件含 CUDA 后端齐全）
 - 托盘行为为 Win32 标准实现（Shell_NotifyIcon + WM_CLOSE 拦截），构建通过；
   交互细节建议人工过一遍（左键恢复 / 右键退出 / 二次启动激活）
 
@@ -65,12 +65,12 @@
 
 | 文件 | 说明 |
 |---|---|
-| `MDiary-1.0.0-windows-x64.msi` | 自签名安装包（per-user，71.0 MB） |
-| `MDiary-1.0.0-windows-x64.zip` | 绿色版主包（CPU + Vulkan 后端，模型不随包，71.1 MB） |
-| `MDiary-1.0.0-llama-cuda-addon.zip` | NVIDIA CUDA 增强包（可选，915 MB） |
+| `MDiary-1.0.0-windows-x64.msi` | 自签名安装包（per-user，986 MB，**含 CUDA 后端**） |
+| `MDiary-1.0.0-windows-x64.zip` | 绿色版主包（CPU + Vulkan + CUDA 三后端，模型不随包，986 MB） |
 
-SHA256 见 `dist/SHA256SUMS.txt`。模型首次使用程序内按需下载
-（qwen3-8b 约 4.7 GB / bge-m3 约 1.1 GB，国内走 hf-mirror）。
+CUDA 默认随包（2026-12-17 用户要求）：NVIDIA 用户开箱加速，不再需要单独增强包；
+`package.ps1 -NoCuda` 可出精简包（CUDA 单独成包）。SHA256 见 `dist/SHA256SUMS.txt`。
+模型首次使用程序内按需下载（qwen3-8b 约 4.7 GB / bge-m3 约 1.1 GB，国内走 hf-mirror）。
 
 ## 已知限制
 
