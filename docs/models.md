@@ -7,13 +7,13 @@
 ```
 <数据目录>/models.json
 {
-  "version": 1,
+  "version": 2,
   "profiles": [
-    {"id": "local-chat", "name": "本地 · 对话", "provider": "ollama",
-     "base_url": "http://127.0.0.1:11434", "model": "qwen3:8b",
+    {"id": "builtin-chat", "name": "内置 · 对话", "provider": "llama",
+     "base_url": "", "model": "qwen3-8b",
      "api_key": "", "temperature": 0.3, "num_ctx": 0}
   ],
-  "roles": {"chat": "local-chat", "generate": "local-generate", "embed": "local-embed"}
+  "roles": {"chat": "builtin-chat", "generate": "builtin-generate", "embed": "builtin-embed"}
 }
 ```
 
@@ -21,21 +21,25 @@
 
 | 角色 | 默认用途 | 说明 |
 |---|---|---|
-| `chat` | RAG 问答、对话生成 | 可本地 / 云端 |
-| `generate` | 摘要、日报、soul、蒸馏 | 可本地 / 云端 |
-| `segment` | 分词切分（2.7 第二步） | 可本地 / 云端 |
-| `memory` | 记忆对话（2.7 第三步） | 可本地 / 云端 |
-| `embed` | 向量索引 | **仅本地 Ollama**（向量不出本机） |
+| `chat` | RAG 问答、对话生成 | 可内置 / 云端 |
+| `generate` | 摘要、日报、soul、蒸馏 | 可内置 / 云端 |
+| `segment` | 分词切分（2.7 第二步） | 可内置 / 云端 |
+| `memory` | 记忆对话（2.7 第三步） | 可内置 / 云端 |
+| `embed` | 向量索引 | **仅内置引擎**（向量不出本机） |
 
-角色未设置时，问答/生成/向量回退到旧的「RAG 模型」设置（settings.json），保证升级不炸。
+角色未设置时回退内置默认模型（qwen3-8b / bge-m3），保证升级不炸。
 
 ## 迁移
 
 首次启动如果没有 `models.json`：
 
-- 用旧 `settings.json` 生成 `local-chat` / `local-generate` / `local-embed` 三套配置；
+- 直接生成内置引擎三套配置 `builtin-chat` / `builtin-generate` / `builtin-embed`；
 - 若旧设置开了云端，会再加一套 `cloud-generate`；
-- 角色映射：chat→local-chat、generate/segment→local-generate、memory→local-chat、embed→local-embed。
+- 角色映射：chat/memory→builtin-chat、generate/segment→builtin-generate、embed→builtin-embed。
+
+存量升级（v1 → v2）：补上内置配置；**外部 Ollama 接入已在 v2.18 移除**，
+遗留的 `provider: "ollama"` 配置读入时直接丢弃，指向它们的角色切到内置；
+用户自建/云端配置不动。
 
 ## 界面
 
@@ -44,7 +48,7 @@
 - 配置列表（名称、模型、地址/云端），可添加 / 编辑 / 删除；
 - 删除配置会自动清掉引用它的角色；
 - 六个角色各一个下拉：问答对话 / 摘要·日报·soul / 分词切分 / 记忆对话 / 向量索引 /
-  学习计划排期（2.9.0 起；`plan` 未配置时回退 `segment`）；未设置时走旧设置回退；
+  学习计划排期（2.9.0 起；`plan` 未配置时回退 `segment`）；未设置时走内置默认；
 - 云端 Key 只存在云端配置的 `api_key`（DPAPI 密文）；旧 `settings.json` 里的 Key 仅作迁移回退。
 
 设置 → 隐私与云端：只剩「使用云端模型」开关与「测试连接」，不再编辑模型/地址/Key；
@@ -70,7 +74,7 @@
 
 - `max_tokens`（profile 字段）→ 输入端输出上限；0 表示用默认 4096；
 - `timeout_ms` → 单次请求超时，0 表示 180 秒；
-- `temperature` / `num_ctx` 本地直接进 Ollama 选项，云端进请求体；
+- `temperature` / `num_ctx` 内置引擎进 llama-server 启动参数与请求体，云端进请求体；
 - 云端一律带 `thinking:{"type":"disabled"}`，400 时自动摘掉重发（沿用 2.9.2 的修复）。
 
 ### 降级链
@@ -79,7 +83,7 @@
 
 - 主模型失败且错误不是 401/403 时，自动切一次备用；401/403 属于配置问题，**不降级**；
 - 备用是云端但没有可用 Key 时，直接跳过，不做无效请求；
-- 同一地址的本地备用仍走原有 Ollama `fallbackModel` 逻辑，不重复添加；
+- 内置引擎每个模型独立进程，备用 profile 直接进降级链；
 - 每次尝试都记一条统计，备用那次的 `tag` 带 `(fallback:<profileId>)`。
 
 ### 统计与健康
@@ -110,8 +114,17 @@
 
 ### 向量（embed）闭环
 
-`embed` 角色只接受本地 profile（云端返回 null），改动后立即重建 `ModelRuntime` 并触发
+`embed` 角色只接受内置 profile（云端返回 null），改动后立即重建 `ModelRuntime` 并触发
 `onEmbedChanged`；索引里记录 `embed_model` 与维度，不一致时检索会提示重建，不会静默混用两套向量。
+
+## 内置引擎（llama.cpp，v2.17 起默认，v2.18 起唯一本地引擎）
+
+提供商 `llama`：llama-server 随程序分发，按硬件自动选
+CUDA → Vulkan → CPU（GPU 加速，启动失败逐级降级）。默认模型 `qwen3-8b` /
+`bge-m3` 首次使用按需下载（HF/镜像、断点续传）；也可填 `llama/models/` 下任意
+GGUF 文件名，地址由引擎动态分配。外部 Ollama 接入（代码入口、UI、配置项）
+已在 v2.18 全部移除，遗留配置升级时自动清理。向量角色仅内置引擎。
+详见 [builtin-engine.md](builtin-engine.md)。
 
 ## 后续
 

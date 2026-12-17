@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/app_paths.dart';
+import '../core/bigram.dart';
 import '../core/clipboard_image.dart';
 import '../core/ids.dart';
 import '../core/system_open.dart';
@@ -15,6 +16,7 @@ import '../core/emoji.dart';
 import '../agent/app_commands.dart';
 import '../rag/answer.dart';
 import '../rag/agent_config.dart';
+import '../rag/agent_run.dart';
 import '../rag/chat.dart';
 import '../rag/diary_segmenter.dart';
 import '../rag/cloud_client.dart';
@@ -31,6 +33,9 @@ import '../rag/soul_job.dart';
 import '../rag/skill_job.dart';
 import '../rag/study_planner.dart';
 import '../rag/summarizer.dart';
+import '../skills/skill_manifest.dart';
+import '../skills/skill_registry.dart';
+import '../skills/skill_run.dart';
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
 import '../data/database.dart';
@@ -39,6 +44,7 @@ import '../data/markdown_io.dart';
 import '../data/meta_repository.dart';
 import '../data/models.dart';
 import '../data/note_links.dart';
+import '../data/revision_repository.dart';
 import '../data/tag_repository.dart';
 import '../ui/md_fix/md_link_store.dart';
 import '../ui/md_fix/md_links.dart';
@@ -113,6 +119,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
     this.dataRootPath = '',
     this.dataRootNotice,
     TagRepository? tagRepository,
+    RevisionRepository? revisionRepository,
+    this.revisionBucket = const Duration(minutes: 10),
+    this.revisionClock,
     ClipboardImageReader? clipboardImageReader,
     this.ragEmbedder,
     this.ragSummarizerOverride,
@@ -127,6 +136,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }) : _filePicker = filePicker ?? _defaultFilePicker,
        _directoryPicker = directoryPicker ?? _defaultDirectoryPicker,
        _clipboardImageReader = clipboardImageReader ?? ClipboardImage.read,
+       revisionRepo = revisionRepository ?? RevisionRepository(db),
        tagRepo = tagRepository ?? TagRepository(db) {
     appearance = AppearanceSettings();
     models = ModelSettingsController(
@@ -162,17 +172,30 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   @override
   AppDatabase db;
+  @override
   EntryRepository entryRepo;
   @override
   AttachmentRepository attachmentRepo;
   MetaRepository metaRepo;
   TagRepository tagRepo;
+  RevisionRepository revisionRepo;
   @override
   AttachmentStore store;
   MarkdownIo markdownIo;
 
   /// 库级 wiki 链接索引（`note_link` 表），反链/断链/跨日记 `[[ ]]` 都走它。
   late MdLinkStore mdLinks;
+
+  /// 历史快照的时间桶：同一目标两次快照至少间隔这么久（切换/关窗前不受限）。
+  Duration revisionBucket;
+
+  /// 测试可注入的时钟，用来跨时间桶/跨天验证保留策略。
+  final DateTime Function()? revisionClock;
+
+  /// 内容被外部改写（目前只有「恢复历史版本」）的版本号；
+  /// 编辑器监听它，变了就把输入框内容整体换成库里的最新内容。
+  int _contentEpoch = 0;
+  int get contentEpoch => _contentEpoch;
 
   /// 外观独立 notifier：MaterialApp 只监听它，高频 notify 不重建整树。
   late final AppearanceSettings appearance;
@@ -186,7 +209,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
   /// 库切换 / 导入 / 合并 / 备份 / 压缩 / 缓存。
   late final LibraryController libraries;
 
-  /// 测试可注入的 RAG 依赖（默认走本地 Ollama）。
+  /// 测试可注入的 RAG 依赖（默认走内置引擎）。
   final Embedder? ragEmbedder;
   final Summarizer? ragSummarizerOverride;
   final Answerer? ragAnswererOverride;
@@ -217,15 +240,16 @@ class AppState extends ChangeNotifier implements LibraryHost {
       models.setRoleFallback(role, profileId);
   Future<String?> testModelProfile(ModelProfile profile) =>
       models.testModelProfile(profile);
-  Future<String> completeForRole(ModelRole role, String prompt) =>
-      models.completeForRole(role, prompt);
+  Future<String> completeForRole(
+    ModelRole role,
+    String prompt, {
+    int? maxTokens,
+  }) => models.completeForRole(role, prompt, maxTokens: maxTokens);
   void updateRagSettings(RagSettings next) => models.updateRagSettings(next);
   ModelProfile? get cloudProfile => models.cloudProfile;
   CloudConfig? get cloudConfig => models.cloudConfig;
   bool get cloudEnabled => models.cloudEnabled;
-  void setCloudApiKey(String plain) => models.setCloudApiKey(plain);
   Future<String?> testCloud() => models.testCloud();
-  Future<List<String>> installedModels() => models.installedModels();
   Summarizer get ragSummarizer => models.ragSummarizer;
   Answerer get ragAnswerer => models.ragAnswerer;
 
@@ -249,6 +273,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
   /// 近 7 天各角色模型健康度（设置卡片/自检用）。
   List<ModelHealth> get modelHealth => models.modelHealth();
   String get memoryChatPath => ragController.memoryChatPath;
+
   /// 滚动摘要文件（2.10.3 起按角色分文件，切角色不会串人设）。
   String get memorySummaryPath => ragController.memorySummaryPath;
   List<MemoryMessage> loadMemoryChat() => ragController.loadMemoryChat();
@@ -259,12 +284,29 @@ class AppState extends ChangeNotifier implements LibraryHost {
   void setMemorySkill(String value) => ragController.setMemorySkill(value);
   String? get memorySkillName => ragController.memorySkillName;
   bool get memoryUsesSkill => ragController.memoryUsesSkill;
-  List<String> get skillNames =>
-      <String>[for (final skill in ragController.listSkills()) skill.name];
+  List<String> get skillNames => <String>[
+    for (final skill in ragController.listSkills()) skill.name,
+  ];
   Future<MemoryMessage> askMemory(String question) =>
       ragController.askMemory(question);
-  Stream<String> streamMemory(String question) =>
-      ragController.streamMemory(question);
+  Stream<String> streamMemory(
+    String question, {
+    List<MemoryMessage>? history,
+  }) => ragController.streamMemory(question, history: history);
+  Future<String> runToolTurn({
+    required String question,
+    required Future<String> Function(String tool, Map<String, Object?> args)
+    dispatch,
+    Set<String>? allowedTools,
+    AgentCancelToken? cancel,
+    void Function(TraceStep step)? onStep,
+  }) => ragController.runToolTurn(
+    question: question,
+    dispatch: dispatch,
+    allowedTools: allowedTools,
+    cancel: cancel,
+    onStep: onStep,
+  );
   void clearMemoryChat() => ragController.clearMemoryChat();
   String get ragChatPath => ragController.ragChatPath;
   List<RagChatTurn> loadRagChat() => ragController.loadRagChat();
@@ -302,21 +344,331 @@ class AppState extends ChangeNotifier implements LibraryHost {
   List<DateTime> ragReportDates() => ragController.ragReportDates();
   String? ragReportMarkdown(DateTime date) =>
       ragController.ragReportMarkdown(date);
-  Future<DailyReportRun> backfillReports({bool force = false}) =>
-      ragController.backfillReports(force: force);
-  Future<DailyReportResult> generateReport(DateTime date, {bool force = false}) =>
-      ragController.generateReport(date, force: force);
+  Future<DailyReportRun> backfillReports({
+    bool force = false,
+    void Function(int done, int total, DateTime day)? onProgress,
+    bool Function()? shouldCancel,
+  }) => ragController.backfillReports(
+    force: force,
+    onProgress: onProgress,
+    shouldCancel: shouldCancel,
+  );
+  Future<DailyReportResult> generateReport(
+    DateTime date, {
+    bool force = false,
+  }) => ragController.generateReport(date, force: force);
   String? soulMarkdown() => ragController.soulMarkdown();
+
+  /// 工具循环按 id / 日期取日记；只读，找不到返回 null。
+  Entry? entryById(String id) => entryRepo.findById(id);
+
+  Entry? entryByDate(DateTime date) => entryRepo.findLatestOn(date);
+
+  SkillRegistry? _skillRegistry;
+  String _skillRegistryLibrary = '';
+  String _skillRegistryRoot = '';
+
+  /// 技能注册表：数据目录与库目录变化时自动重建。
+  SkillRegistry get skillRegistry {
+    final root = dataRootPath.isEmpty ? libraries.libraryPath : dataRootPath;
+    if (_skillRegistry == null ||
+        _skillRegistryLibrary != libraries.libraryPath ||
+        _skillRegistryRoot != root) {
+      _skillRegistry = SkillRegistry(
+        dataRoot: root,
+        libraryDir: libraries.libraryPath,
+      )..refresh(createDirs: true);
+      if (dataRootPath.isNotEmpty) {
+        _skillRegistry!.ensureSample();
+        _skillRegistry!.refresh();
+      }
+      _skillRegistryLibrary = libraries.libraryPath;
+      _skillRegistryRoot = root;
+    }
+    return _skillRegistry!;
+  }
+
+  void refreshSkills({bool createDirs = true}) {
+    skillRegistry.refresh(createDirs: createDirs);
+    notifyListeners();
+  }
+
+  /// 执行一个外部技能：提示词 / 脚本 / 应用命令。副作用统一走 confirm。
+  Future<SkillRunResult> runSkill(
+    SkillManifest skill,
+    Map<String, Object?> params, {
+    required SkillConfirm confirm,
+  }) async {
+    final config = agentConfig;
+    if (skill.isScript && !config.allowRunSkillScripts) {
+      throw const SkillException('脚本技能权限没开：设置 → 助手 → 允许执行技能脚本');
+    }
+    if (skill.isScript && skill.network && !config.allowSkillNetwork) {
+      throw const SkillException('该技能需要联网：先打开「允许技能联网」');
+    }
+    final dataLabels = <String>[
+      if (skill.data.contains('diary')) '日记片段',
+      if (skill.data.contains('soul')) '灵魂档案',
+      if (skill.data.contains('skill')) '当前角色 skill',
+    ];
+    final argv = skill.isScript ? skill.command : <String>[];
+    final profile = skill.isPrompt ? models.profileFor(ModelRole.chat) : null;
+    final modelLabel = profile == null
+        ? ''
+        : '${profile.isCloud ? '云端' : '本地'} · ${profile.name}';
+    // 已记住授权的脚本免确认；但带 folder 参数（路径授权）时每次都重新确认。
+    final hasFolderParam = skill.params.any(
+      (param) =>
+          param.type == 'folder' &&
+          '${params[param.key] ?? ''}'.trim().isNotEmpty,
+    );
+    final granted =
+        skill.isScript && !hasFolderParam && skillRegistry.isGranted(skill);
+    if (!granted) {
+      final reply = await confirm(
+        SkillConfirmRequest(
+          skill: skill,
+          params: params,
+          argv: argv,
+          cwd: skill.isScript
+              ? p.normalize(p.join(skill.dirPath, skill.cwd))
+              : skill.dirPath,
+          dataLabels: dataLabels,
+          writesDraft: skill.wantsDraft || skill.writes.contains('draft'),
+          network: skill.network,
+          modelLabel: modelLabel,
+        ),
+      );
+      if (!reply.approved) throw const SkillException('已取消');
+      if (reply.remember && skill.isScript) skillRegistry.grant(skill);
+    }
+    skillRegistry.saveLastParams(skill.id, params);
+    skillRegistry.markRun(skill.id);
+    final started = DateTime.now();
+    late final SkillRunResult result;
+    if (skill.isPrompt) {
+      result = await _runPromptSkill(skill, params, dataLabels);
+    } else if (skill.isScript) {
+      final draftDir = p.join(
+        libraries.libraryPath,
+        'agent',
+        'skill_drafts',
+        '${skill.id}-${started.millisecondsSinceEpoch}',
+      );
+      result = await runScriptSkill(
+        skill: skill,
+        params: params,
+        draftDir: draftDir,
+        allowNetwork: config.allowSkillNetwork,
+      );
+    } else {
+      result = await _runCliSkill(skill, params);
+    }
+    appendAgentRun(
+      AgentRun(
+        kind: 'skill',
+        startedAt: started,
+        steps: 1,
+        ok: result.ok,
+        message: '${skill.id}: ${result.message}',
+        tools: skill.id,
+      ),
+    );
+    return result;
+  }
+
+  Future<SkillRunResult> _runPromptSkill(
+    SkillManifest skill,
+    Map<String, Object?> params,
+    List<String> dataLabels,
+  ) async {
+    final profile = models.profileFor(ModelRole.chat);
+    if (profile != null && profile.isCloud && !skill.allowCloud) {
+      throw const SkillException('该技能没授权云端模型；换本地模型或给技能加 allow_cloud');
+    }
+    final data = await _skillDataBlock(skill, params);
+    final prompt = StringBuffer()
+      ..writeln(fillSkillTemplate(skill.prompt, params))
+      ..writeln()
+      ..writeln('=== 可用资料 ===')
+      ..writeln(data.isEmpty ? '（没有注入资料）' : data)
+      ..writeln()
+      ..writeln('只输出可直接使用的结果，不要解释过程，不要重复资料原文。');
+    final stopwatch = Stopwatch()..start();
+    final output = await completeForRole(
+      ModelRole.chat,
+      prompt.toString(),
+      maxTokens: 4000,
+    );
+    stopwatch.stop();
+    if (output.trim().isEmpty) {
+      throw const SkillException('模型返回空内容');
+    }
+    return SkillRunResult(
+      ok: true,
+      message: '生成 ${output.length} 字',
+      output: output.trim(),
+      drafts: skill.wantsDraft
+          ? <SkillDraft>[draftFromText(skill.name, output)]
+          : const <SkillDraft>[],
+      durationMs: stopwatch.elapsedMilliseconds,
+    );
+  }
+
+  Future<SkillRunResult> _runCliSkill(
+    SkillManifest skill,
+    Map<String, Object?> params,
+  ) async {
+    final rawName = skill.command.first.replaceFirst(RegExp(r'^app_'), '');
+    final tool = 'app_$rawName';
+    final result = await runAppCommand(tool, params);
+    return SkillRunResult(
+      ok: result.ok,
+      message: result.summary,
+      output: jsonEncode(result.toJson()),
+    );
+  }
+
+  /// 按 manifest 声明的数据域注入：日记检索、soul、角色名。
+  Future<String> _skillDataBlock(
+    SkillManifest skill,
+    Map<String, Object?> params,
+  ) async {
+    final buffer = StringBuffer();
+    if (skill.data.contains('soul')) {
+      final soul = soulMarkdown();
+      if (soul != null && soul.trim().isNotEmpty) {
+        buffer
+          ..writeln('【灵魂档案】')
+          ..writeln(soul.length > 6000 ? soul.substring(0, 6000) : soul)
+          ..writeln();
+      }
+    }
+    if (skill.data.contains('skill')) {
+      final name = memorySkillName;
+      if (name != null && name.isNotEmpty) {
+        buffer
+          ..writeln('【当前角色】$name')
+          ..writeln();
+      }
+    }
+    if (skill.data.contains('diary')) {
+      final query = <String>[
+        for (final value in params.values)
+          if ('$value'.trim().isNotEmpty) '$value',
+      ].join(' ');
+      final hits = await ragSearch(query.isEmpty ? skill.name : query, k: 5);
+      if (hits.isNotEmpty) {
+        buffer.writeln('【日记片段】');
+        for (final hit in hits) {
+          buffer
+            ..writeln(
+              '[${hit.date.year}-${hit.date.month}-${hit.date.day}-${hit.label}]',
+            )
+            ..writeln(
+              hit.text.length > 900 ? hit.text.substring(0, 900) : hit.text,
+            )
+            ..writeln();
+        }
+      }
+    }
+    return buffer.toString().trim();
+  }
+
+  /// 技能草稿入库：只写一条，日期可在预览里改。
+  Future<int> importSkillDraft(SkillDraft draft, {DateTime? date}) {
+    if (!agentConfig.allowSkillDraftWrite) {
+      throw const SkillException('「允许技能草稿写入日记」没开');
+    }
+    if (!agentConfig.allowWriteDiary) {
+      throw const SkillException('「写入日记」权限没开');
+    }
+    final title = draft.title.trim().isEmpty ? '技能草稿' : draft.title.trim();
+    final semantic = title.contains('复盘')
+        ? 'ai-review'
+        : (title.contains('计划') ? 'ai-plan' : 'ai');
+    return importPlanDays(
+      <SegmentDay>[
+        SegmentDay(
+          date: date ?? draft.date ?? DateTime.now(),
+          title: title,
+          body: _aiCallout(
+            title.trim().isEmpty ? 'AI 生成' : title,
+            draft.body,
+            type: semantic,
+          ),
+          tags: const <String>[],
+          attachments: const <String>[],
+        ),
+      ],
+      sourceDirectory: 'skill:${draft.title}',
+      asPlanCallout: false,
+      mergeSameDate: false,
+    );
+  }
+
+  /// 技能/模型产出统一包成 AI 便签，和手写正文分开。
+  static String _aiCallout(String title, String body, {String type = 'ai'}) {
+    final text = body.trim();
+    if (text.startsWith('> [!ai')) return text;
+    final quoted = text
+        .split('\n')
+        .map((line) => line.trim().isEmpty ? '>' : '> $line')
+        .join('\n');
+    return '> [!$type] $title\n$quoted';
+  }
+
+  /// 导入一个 SKILL.md（连同同目录脚本）。
+  Future<String> importSkillFromPicker() async {
+    final picked = await _filePicker();
+    if (picked == null) throw const SkillException('没有选择文件');
+    final tmpDir = Directory(p.join(libraries.libraryPath, 'agent', 'tmp'))
+      ..createSync(recursive: true);
+    final tmp = File(p.join(tmpDir.path, picked.name))
+      ..writeAsBytesSync(picked.bytes, flush: true);
+    final parsed = skillRegistry.importMarkdown(tmp.path);
+    if (!parsed.ok) throw SkillException(parsed.error ?? '导入失败');
+    notifyListeners();
+    return parsed.skill!.id;
+  }
+
+  /// 导出技能文件夹到用户选的目录。
+  Future<String> exportSkillToPicker(SkillManifest skill) async {
+    final dir = await pickDirectory(title: '导出技能到目录');
+    if (dir == null) throw const SkillException('没有选择目录');
+    final path = skillRegistry.exportFolder(skill, dir);
+    return path;
+  }
+
   Future<SoulReport> regenerateSoul({bool force = true}) =>
       ragController.regenerateSoul(force: force);
   Future<SegmentPlan> planSegmentation(String directory) =>
       ragController.planSegmentation(directory);
   Future<SegmentPlan> planStudy(String directory, StudyPlanParams params) =>
       ragController.planStudy(directory, params);
+
+  /// 计划便签「顺延未完成」：写到目标日，返回实际落点日期。
+  Future<DateTime> rolloverPlanTasks({
+    required List<String> tasks,
+    required DateTime fromDate,
+    DateTime? targetDate,
+  }) => ragController.rolloverPlanTasks(
+    tasks: tasks,
+    fromDate: fromDate,
+    targetDate: targetDate,
+  );
+
   Future<int> importPlanDays(
     List<SegmentDay> days, {
     required String sourceDirectory,
-  }) => ragController.importPlanDays(days, sourceDirectory: sourceDirectory);
+    bool asPlanCallout = true,
+    bool mergeSameDate = true,
+  }) => ragController.importPlanDays(
+    days,
+    sourceDirectory: sourceDirectory,
+    asPlanCallout: asPlanCallout,
+    mergeSameDate: mergeSameDate,
+  );
 
   // ───────────────────────────── 委托：库管理 ─────────────────────────────
 
@@ -327,10 +679,18 @@ class AppState extends ChangeNotifier implements LibraryHost {
   Future<String> backupDatabase() => libraries.backupDatabase();
   Future<String?> autoBackupIfDue() => libraries.autoBackupIfDue();
   List<File> listBackups() => libraries.listBackups();
+
+  /// 备份列表（带时间、大小、篇数、是否「还原前自动备份」）。
+  List<BackupInfo> listBackupInfos() => libraries.listBackupInfos();
+
+  /// 用某份备份替换当前库；当前库会先另存为 `mdiary-before-restore-*.sqlite`。
+  Future<BackupRestoreResult> restoreBackup(String path) =>
+      libraries.restoreBackup(path);
   Future<(int, int)> compactDatabase() => libraries.compactDatabase();
   Future<int> attachmentCacheBytes() => libraries.attachmentCacheBytes();
   Future<int> clearAttachmentCache() => libraries.clearAttachmentCache();
-  Future<void> switchLibrary(String dirPath) => libraries.switchLibrary(dirPath);
+  Future<void> switchLibrary(String dirPath) =>
+      libraries.switchLibrary(dirPath);
   Future<String> importDatabaseAsLibrary(
     String sqlitePath, {
     String? folderName,
@@ -350,6 +710,13 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   @override
   void closeRag() => ragController.invalidate();
+
+  /// 还原/切库后把列表第一篇选中（第一篇是置顶或最新那天）。
+  @override
+  Future<void> selectLatest() async {
+    if (_entries.isEmpty) return;
+    await select(_entries.first);
+  }
 
   /// 附件上限配置变更后重建附件库/导入管线/索引引用（立即生效，不用重启）。
   void applyAttachmentLimit() {
@@ -382,6 +749,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
     attachmentRepo = AttachmentRepository(database);
     metaRepo = MetaRepository(database);
     tagRepo = TagRepository(database);
+    revisionRepo = RevisionRepository(database);
     store = AttachmentStore(
       Directory(p.join(rootPath, 'attachments')),
       blobs: attachmentRepo,
@@ -410,7 +778,6 @@ class AppState extends ChangeNotifier implements LibraryHost {
     _pendingId = null;
     _pendingTitle = '';
     _pendingBody = '';
-    _dirtyDraft = false;
     _status = SaveStatus.idle;
     _lastError = null;
     _trashCount = 0;
@@ -456,6 +823,18 @@ class AppState extends ChangeNotifier implements LibraryHost {
     }
   }
 
+  /// 手动重建全文索引（设置页维护项；索引与正文不一致时的自救入口）。
+  void rebuildSearchIndex() {
+    try {
+      entryRepo.searchIndex.ensureSchema();
+      entryRepo.searchIndex.rebuildAll();
+      _lastError = null;
+    } on Object catch (error) {
+      _lastError = '搜索索引重建失败：$error';
+    }
+    notifyListeners();
+  }
+
   void _reindexEntryLinks(String entryId, String body) {
     if (!_linkIndexReady) return;
     try {
@@ -468,11 +847,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
   void _reindexNoteLinks(String entryId, String noteSha, String body) {
     if (!_linkIndexReady) return;
     try {
-      mdLinks.reindexNote(
-        entryId: entryId,
-        noteRef: noteSha,
-        body: body,
-      );
+      mdLinks.reindexNote(entryId: entryId, noteRef: noteSha, body: body);
     } on Object catch (_) {}
   }
 
@@ -523,8 +898,47 @@ class AppState extends ChangeNotifier implements LibraryHost {
   /// 读取 md 附件正文。
   String? attachmentText(Attachment attachment) {
     final bytes = attachmentRepo.readBlob(attachment.sha256);
-    if (bytes == null) return null;
-    return utf8.decode(bytes, allowMalformed: true);
+    if (bytes != null) return utf8.decode(bytes, allowMalformed: true);
+    // 库里没有 blob（老数据或多库切换后）：回落到磁盘缓存，避免把子笔记当成空的。
+    final path = store.pathFor(attachment.sha256, '.md');
+    if (path == null) return null;
+    final file = File(path);
+    if (!file.existsSync()) return null;
+    return file.readAsStringSync();
+  }
+
+  /// 搜索词命中的当天子笔记。
+  ///
+  /// 主笔记正文里已包含全部查询词时返回 null（命中就在主笔记里）；
+  /// 否则按附件顺序找包含全部查询词的子笔记；主笔记一个字都没命中时，
+  /// 退而取第一篇沾到查询词的子笔记。
+  Attachment? searchNoteHit(Entry entry, String query) {
+    final terms = queryHighlightTerms(query)
+        .map((term) => term.toLowerCase())
+        .where((term) => term.isNotEmpty)
+        .toList(growable: false);
+    if (terms.isEmpty) return null;
+    bool hitAll(String text) {
+      final lower = text.toLowerCase();
+      return terms.every(lower.contains);
+    }
+
+    bool hitAny(String text) {
+      final lower = text.toLowerCase();
+      return terms.any(lower.contains);
+    }
+
+    if (hitAll(entry.bodyMd)) return null;
+    Attachment? partial;
+    for (final attachment in attachmentsOf(entry.id)) {
+      if (!isNoteAttachment(attachment)) continue;
+      final text = attachmentText(attachment);
+      if (text == null) continue;
+      if (hitAll(text)) return attachment;
+      if (partial == null && hitAny(text)) partial = attachment;
+    }
+    if (partial != null && !hitAny(entry.bodyMd)) return partial;
+    return null;
   }
 
   /// 新建或更新一个「附加 md 笔记」，并同步主文件里的链接。
@@ -568,7 +982,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
         mime: mime,
         sizeBytes: blob.sizeBytes,
       );
-      body = '${entry.bodyMd.trimRight()}\n- [$filename](assets/${blob.sha256}.md)\n';
+      body =
+          '${entry.bodyMd.trimRight()}\n- [$filename](assets/${blob.sha256}.md)\n';
     }
     entryRepo.saveContent(entry.id, body: body);
     // 子笔记正文与主笔记（新增/改名后的链接行）都进链接索引。
@@ -578,7 +993,96 @@ class AppState extends ChangeNotifier implements LibraryHost {
     attachmentRepo.deleteUnreferencedBlobs();
     await refresh();
     ragController.scheduleReindex(entry.id);
+    // 主笔记里的链接行可能变了，子笔记正文也刚更新：两边各留一版（有去重）。
+    _snapshotEntrySafe(entry.id, reason: 'note', force: false);
+    _snapshotNoteSafe(
+      entry.id,
+      filename: filename,
+      text: text,
+      reason: 'note',
+      force: false,
+    );
     return attachment;
+  }
+
+  /// 给子笔记改名：只换文件名（blob 字节不动），同步重写引用。
+  ///
+  /// 改写范围只限当天：主笔记里的链接行 `[旧名](assets/<sha>.md)` 与
+  /// 当天主笔记及所有子笔记里的 `[[旧名]]`（代码块内不动）。
+  /// 与当天别的子笔记重名时按 [uniqueNoteName] 自动加序号。返回改名后的附件。
+  Future<Attachment> renameMarkdownNote(
+    Entry entry,
+    Attachment note,
+    String rawName,
+  ) async {
+    if (!isNoteAttachment(note)) return note;
+    final taken = <String>{
+      for (final attachment in attachmentsOf(entry.id))
+        if (attachment.id != note.id && isNoteAttachment(attachment))
+          attachment.filename.toLowerCase(),
+    };
+    final filename = uniqueNoteName(rawName, taken);
+    if (filename == note.filename) return note;
+    final oldSlug = noteSlug(note.filename);
+    final newSlug = noteSlug(filename);
+
+    // 1) 当天其它子笔记里的 [[旧名]] 先重接（用旧文件名定位，所以放在改名之前）。
+    if (oldSlug != newSlug) {
+      for (final other in attachmentsOf(entry.id)) {
+        if (other.id == note.id || !isNoteAttachment(other)) continue;
+        final text = attachmentText(other);
+        if (text == null || !text.contains('[[')) continue;
+        final next = rewriteMdSlugRefs(text, oldSlug, newSlug);
+        if (next == text) continue;
+        await saveMarkdownNote(
+          entry,
+          filename: other.filename,
+          text: next,
+          existing: other,
+        );
+      }
+    }
+
+    // 2) 换文件名（字节不动）。
+    attachmentRepo.renameFilename(id: note.id, filename: filename);
+    final renamed = Attachment(
+      id: note.id,
+      entryId: note.entryId,
+      sha256: note.sha256,
+      filename: filename,
+      mime: note.mime,
+      sizeBytes: note.sizeBytes,
+      createdAt: note.createdAt,
+    );
+
+    // 3) 主笔记：链接行标签换新名，[[旧名]] 一并重接。
+    final current = entryRepo.findById(entry.id) ?? entry;
+    var body = current.bodyMd.replaceAll('[${note.filename}]', '[$filename]');
+    body = rewriteMdSlugRefs(body, oldSlug, newSlug);
+    if (body != current.bodyMd) {
+      entryRepo.saveContent(entry.id, body: body);
+    } else {
+      entryRepo.searchIndex.indexEntry(entry.id);
+    }
+    _reindexEntryLinks(entry.id, body);
+    final renamedText = attachmentText(renamed) ?? '';
+    _reindexNoteLinks(entry.id, renamed.sha256, renamedText);
+    await refresh();
+    ragController.scheduleReindex(entry.id);
+    _snapshotEntrySafe(entry.id, reason: 'note', force: false);
+    return renamed;
+  }
+
+  /// 空子笔记不留痕：切走时若正文是空的，连同主笔记里的链接行一起删掉。
+  ///
+  /// 约束归子笔记：主笔记允许全空（它是导览），子笔记空着没有意义。
+  Future<bool> pruneEmptyNote(Entry entry, Attachment note) async {
+    if (!isNoteAttachment(note)) return false;
+    final text = attachmentText(note);
+    // 读不到内容时按"不空"处理：宁可留一篇空笔记，也不误删用户写过的东西。
+    if (text == null || text.trim().isNotEmpty) return false;
+    await removeAttachment(entry, note);
+    return true;
   }
 
   /// 显式移除附件：删索引行 + 去掉正文引用 + 清理孤儿字节。
@@ -594,6 +1098,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
       if (body != fresh.bodyMd) {
         entryRepo.saveContent(entry.id, body: body);
         _reindexEntryLinks(entry.id, body);
+      } else {
+        // 子笔记正文也在全文索引里：附件删了但正文链接行没变，也要重刷这篇索引。
+        entryRepo.searchIndex.indexEntry(entry.id);
       }
     }
     try {
@@ -628,9 +1135,11 @@ class AppState extends ChangeNotifier implements LibraryHost {
     Directory(dir).createSync(recursive: true);
     await switchLibrary(dir);
 
-    final stagingRoot = Directory(p.join(root, 'tmp', 'segment-${DateTime.now().millisecondsSinceEpoch}'))
-      ..createSync(recursive: true);
-    final staging = Directory(p.join(stagingRoot.path, 'content'))..createSync();
+    final stagingRoot = Directory(
+      p.join(root, 'tmp', 'segment-${DateTime.now().millisecondsSinceEpoch}'),
+    )..createSync(recursive: true);
+    final staging = Directory(p.join(stagingRoot.path, 'content'))
+      ..createSync();
     final notesDir = Directory(p.join(stagingRoot.path, 'notes'))..createSync();
     try {
       final source = Directory(sourceDirectory);
@@ -638,7 +1147,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
         final date = day.date;
         final stamp =
             '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
-        final folder = Directory(p.join(staging.path, stamp))..createSync(recursive: true);
+        final folder = Directory(p.join(staging.path, stamp))
+          ..createSync(recursive: true);
         final buffer = StringBuffer()
           ..writeln('---')
           ..writeln('title: ${day.title}')
@@ -651,10 +1161,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
           buffer
             ..writeln()
             ..writeln('- [${note.filename}](notes/${note.filename})');
-          File(p.join(notesDir.path, '$stamp-${note.filename}')).writeAsStringSync(
-            note.body,
-            flush: true,
-          );
+          File(p.join(notesDir.path, '$stamp-${note.filename}'))
+              .writeAsStringSync(note.body, flush: true);
         }
         for (final name in day.attachments) {
           final file = _findFile(source, name);
@@ -664,10 +1172,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
             ..writeln()
             ..writeln('![$name]($name)');
         }
-        File(p.join(folder.path, '当期.md')).writeAsStringSync(
-          buffer.toString(),
-          flush: true,
-        );
+        File(p.join(folder.path, '当期.md'))
+            .writeAsStringSync(buffer.toString(), flush: true);
       }
       final result = await markdownIo.importDirectory(
         staging.path,
@@ -762,8 +1268,10 @@ class AppState extends ChangeNotifier implements LibraryHost {
     return PickedFile(name: file.name, bytes: await file.readAsBytes());
   }
 
-  static Future<String?> _defaultDirectoryPicker(String title) =>
-      FilePicker.getDirectoryPath();
+  static Future<String?> _defaultDirectoryPicker(String title) async {
+    final uri = await FilePicker.pickDirectory(dialogTitle: title);
+    return uri?.toFilePath();
+  }
 
   static const Duration autosaveDebounce = Duration(milliseconds: 800);
 
@@ -775,19 +1283,22 @@ class AppState extends ChangeNotifier implements LibraryHost {
   String? _lastError;
   String _query = '';
   String? _tagFilter;
+  DateTime? _filterFrom;
+  DateTime? _filterTo;
+  bool _onlyPinned = false;
+  bool _onlyWithAttachments = false;
+  bool _onlyWithNotes = false;
+  int _revisionKeep = RevisionRepository.keepRecent;
+  int _revisionDailyDays = RevisionRepository.dailyKeepDays;
   List<String> _recentQueries = const <String>[];
   bool _loading = true;
-  bool _dirtyDraft = false;
   int _trashCount = 0;
   Map<String, int> _attachmentCounts = const <String, int>{};
   Map<String, List<String>> _tagsByEntry = const <String, List<String>>{};
   Map<String, String> _emojiCustom = const <String, String>{};
 
   DateTime _selectedDate = DateTime.now();
-  DateTime _calendarMonth = DateTime(
-    DateTime.now().year,
-    DateTime.now().month,
-  );
+  DateTime _calendarMonth = DateTime(DateTime.now().year, DateTime.now().month);
   Set<DateTime> _markedDates = <DateTime>{};
 
   Timer? _searchDebounce;
@@ -818,6 +1329,97 @@ class AppState extends ChangeNotifier implements LibraryHost {
     _tagFilter = tag;
     notifyListeners();
     refresh();
+  }
+
+  /// 日期范围筛选（含首尾两天；null 表示不限）。
+  DateTime? get filterFrom => _filterFrom;
+  DateTime? get filterTo => _filterTo;
+  bool get onlyPinned => _onlyPinned;
+  bool get onlyWithAttachments => _onlyWithAttachments;
+  bool get onlyWithNotes => _onlyWithNotes;
+
+  /// 是否启用了标签之外的任何筛选（「全部」芯片据此高亮）。
+  bool get hasExtraFilter =>
+      _filterFrom != null ||
+      _filterTo != null ||
+      _onlyPinned ||
+      _onlyWithAttachments ||
+      _onlyWithNotes;
+
+  static bool _sameDay(DateTime? a, DateTime? b) {
+    if (a == null || b == null) return a == b;
+    return a.year == b.year && a.month == b.month && a.day == b.day;
+  }
+
+  void setDateFilter(DateTime? from, DateTime? to) {
+    if (_sameDay(_filterFrom, from) && _sameDay(_filterTo, to)) return;
+    _filterFrom = from == null
+        ? null
+        : DateTime(from.year, from.month, from.day);
+    _filterTo = to == null ? null : DateTime(to.year, to.month, to.day);
+    notifyListeners();
+    refresh();
+  }
+
+  void setAttributeFilters({
+    bool? pinned,
+    bool? withAttachments,
+    bool? withNotes,
+  }) {
+    final nextPinned = pinned ?? _onlyPinned;
+    final nextAttachments = withAttachments ?? _onlyWithAttachments;
+    final nextNotes = withNotes ?? _onlyWithNotes;
+    if (nextPinned == _onlyPinned &&
+        nextAttachments == _onlyWithAttachments &&
+        nextNotes == _onlyWithNotes) {
+      return;
+    }
+    _onlyPinned = nextPinned;
+    _onlyWithAttachments = nextAttachments;
+    _onlyWithNotes = nextNotes;
+    notifyListeners();
+    refresh();
+  }
+
+  /// 清空全部筛选（标签 + 日期 + 属性；不动搜索关键词）。
+  void clearFilters() {
+    if (_tagFilter == null && !hasExtraFilter) return;
+    _tagFilter = null;
+    _filterFrom = null;
+    _filterTo = null;
+    _onlyPinned = false;
+    _onlyWithAttachments = false;
+    _onlyWithNotes = false;
+    notifyListeners();
+    refresh();
+  }
+
+  /// 历史版本保留策略：最近 [revisionKeep] 版必留；更早的每天留一版、留 [revisionDailyDays] 天。
+  int get revisionKeep => _revisionKeep;
+  int get revisionDailyDays => _revisionDailyDays;
+
+  static const List<int> revisionKeepChoices = <int>[10, 30, 50, 100];
+  static const List<int> revisionDailyDaysChoices = <int>[30, 90, 180, 365];
+
+  void setRevisionRetention({int? keep, int? dailyDays}) {
+    var changed = false;
+    if (keep != null) {
+      final next = keep.clamp(3, 500);
+      if (next != _revisionKeep) {
+        _revisionKeep = next;
+        metaRepo.set('revision_keep', '$next');
+        changed = true;
+      }
+    }
+    if (dailyDays != null) {
+      final next = dailyDays.clamp(1, 3650);
+      if (next != _revisionDailyDays) {
+        _revisionDailyDays = next;
+        metaRepo.set('revision_daily_days', '$next');
+        changed = true;
+      }
+    }
+    if (changed) notifyListeners();
   }
 
   /// 记一条搜索历史（去重、最多 8 条，存在 app_meta 里）。
@@ -871,6 +1473,21 @@ class AppState extends ChangeNotifier implements LibraryHost {
   /// 编辑器等宽字体。
   String get editorFont => appearance.editorFont;
 
+  /// 专注模式：只留正文。纯界面状态，不落库，重启回到普通布局。
+  bool _editorZen = false;
+  bool get editorZen => _editorZen;
+
+  /// 进入专注模式时的日记；切到别的日记就自动退出。
+  String? _zenAnchorEntryId;
+  String? get zenAnchorEntryId => _zenAnchorEntryId;
+
+  void setEditorZen(bool value) {
+    if (_editorZen == value) return;
+    _editorZen = value;
+    if (value) _zenAnchorEntryId = _selected?.id;
+    notifyListeners();
+  }
+
   /// 用户自定义/覆盖的表情短代码。
   Map<String, String> get emojiCustom => _emojiCustom;
 
@@ -923,9 +1540,12 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }
 
   Future<void> setTags(Entry entry, List<String> names) async {
+    // 先把没落库的正文写掉，再改标签：这样快照里的正文和标签是同一时刻的。
+    await flushNow(snapshot: false);
     tagRepo.setTags(entry.id, names);
     await refresh();
     notifyListeners();
+    _snapshotEntrySafe(entry.id, reason: 'tags', force: true);
   }
 
   /// 给用户一条一次性提示（拖拽导入这类没有页面上下文的操作用）。
@@ -951,7 +1571,21 @@ class AppState extends ChangeNotifier implements LibraryHost {
     appearance.load(metaRepo);
     _emojiCustom = _readEmojiCustom();
     _recentQueries = _readRecentQueries();
+    _revisionKeep =
+        (metaRepo.getInt('revision_keep') ?? RevisionRepository.keepRecent)
+            .clamp(3, 500);
+    _revisionDailyDays =
+        (metaRepo.getInt('revision_daily_days') ??
+                RevisionRepository.dailyKeepDays)
+            .clamp(1, 3650);
     _loading = false;
+    // 全文索引自愈：迁移（v4→v5）、导入旧库、还原备份后索引行数会对不上，
+    // 这里统一补建，之后写入由仓储逐篇增量维护。
+    try {
+      entryRepo.searchIndex.ensureFresh();
+    } on Object catch (error) {
+      _lastError = '搜索索引初始化失败：$error';
+    }
     await refresh();
     // 日历默认停在「最新的一天」：今天与最新一篇里更晚的那个。
     _selectedDate = _latestDay();
@@ -964,7 +1598,17 @@ class AppState extends ChangeNotifier implements LibraryHost {
     if (!_linkIndexReady) rebuildLinkIndex();
     _entries
       ..clear()
-      ..addAll(entryRepo.query(keyword: _query, tag: _tagFilter));
+      ..addAll(
+        entryRepo.query(
+          keyword: _query,
+          tag: _tagFilter,
+          dateFrom: _filterFrom,
+          dateTo: _filterTo,
+          pinnedOnly: _onlyPinned,
+          withAttachments: _onlyWithAttachments,
+          withNotes: _onlyWithNotes,
+        ),
+      );
     _trashCount = entryRepo.count(deleted: true);
     _attachmentCounts = attachmentRepo.countsByEntry();
     _tagsByEntry = tagRepo.allTagsByEntry();
@@ -997,8 +1641,13 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   Future<void> select(Entry? entry) async {
     if (_selected?.id == entry?.id) return;
-    await flushNow();
-    _cleanupBlankDraft();
+    final outgoingId = _selected?.id;
+    // 不在这里顺带做「自动」快照：切走这一刻要的是强制的一版，
+    // 所以先把正文落库，再按 switch 原因补一次（内容没变会去重跳过）。
+    await flushNow(snapshot: false);
+    if (outgoingId != null) {
+      _snapshotEntrySafe(outgoingId, reason: 'switch', force: true);
+    }
     _selected = entry;
     _pendingId = null;
     _pendingTitle = entry?.title ?? '';
@@ -1012,33 +1661,105 @@ class AppState extends ChangeNotifier implements LibraryHost {
     notifyListeners();
   }
 
-  void _cleanupBlankDraft() {
-    if (!_dirtyDraft) return;
-    final current = _selected;
-    _dirtyDraft = false;
-    if (current == null) return;
-    final fresh = entryRepo.findById(current.id);
-    if (fresh != null && fresh.isBlank) {
-      entryRepo.purge(fresh.id);
-      _entries.removeWhere((e) => e.id == fresh.id);
-    }
-  }
-
   // ───────────────────────────── 新建 / 编辑 ─────────────────────────────
 
   Future<Entry> createEntry({DateTime? date}) async {
     await flushNow();
-    _cleanupBlankDraft();
     final entry = entryRepo.create(deviceId: deviceId, date: date);
     _entries.insert(0, entry);
     _selected = entry;
     _pendingId = null;
     _pendingTitle = entry.title;
     _pendingBody = entry.bodyMd;
-    _dirtyDraft = true;
     _status = SaveStatus.saved;
     notifyListeners();
     return entry;
+  }
+
+  /// 每天一个主笔记：当天没有就建一个空的，有就直接选中它。
+  ///
+  /// 主笔记只做「当天导览」（正文里挂着各子笔记的链接），允许全空；
+  /// 内容写在子笔记里，所以这里不再限制"一天多篇主笔记"，也不再因为空而清理。
+  Future<Entry> ensureDailyEntry({DateTime? date}) async {
+    final day = _dayOf(date ?? DateTime.now());
+    final existing = entryRepo.findLatestOn(day);
+    if (existing != null && !existing.isDeleted) {
+      if (_selected?.id != existing.id) await select(existing);
+      _selectedDate = day;
+      _calendarMonth = DateTime(day.year, day.month);
+      notifyListeners();
+      return existing;
+    }
+    final entry = await createEntry(date: day);
+    await refresh();
+    _selectedDate = day;
+    _calendarMonth = DateTime(day.year, day.month);
+    notifyListeners();
+    return entry;
+  }
+
+  /// 在主笔记下新建一篇子笔记（名字当天内唯一，正文空着让用户接着写）。
+  ///
+  /// 子笔记才是"要写东西"的地方，所以约束放在这里：文件名必填、同日不重名。
+  Future<Attachment> createChildNote(
+    Entry entry, {
+    String? filename,
+    String text = '',
+  }) async {
+    final taken = <String>{
+      for (final attachment in attachmentRepo.listByEntry(entry.id))
+        if (isNoteAttachment(attachment)) attachment.filename.toLowerCase(),
+    };
+    final name = uniqueNoteName(filename ?? '', taken);
+    return saveMarkdownNote(entry, filename: name, text: text);
+  }
+
+  /// 生成当天不重名的子笔记文件名：空名字用「笔记」，重名自动加 ` 2`、` 3`。
+  static String uniqueNoteName(String raw, Set<String> taken) {
+    var base = raw
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (base.toLowerCase().endsWith('.md')) {
+      base = base.substring(0, base.length - 3).trim();
+    }
+    if (base.isEmpty) base = '笔记';
+    var candidate = '$base.md';
+    var index = 2;
+    while (taken.contains(candidate.toLowerCase())) {
+      candidate = '$base $index.md';
+      index++;
+    }
+    return candidate;
+  }
+
+  /// 新建一篇并直接写入标题与正文（RAG「存为日记」用）。
+  Future<Entry> createEntryWithContent({
+    required String title,
+    required String body,
+    DateTime? date,
+  }) async {
+    final entry = await createEntry(date: date);
+    draftChanged(title: title, body: body);
+    await flushNow();
+    return _selected ?? entry;
+  }
+
+  String? _pendingInsert;
+
+  /// 把一段文字插到编辑器当前光标处；没有打开的日记就先新建一篇。
+  Future<Entry> insertIntoEditor(String text) async {
+    if (_selected == null) await createEntry();
+    _pendingInsert = text;
+    notifyListeners();
+    return _selected!;
+  }
+
+  /// 编辑器取走待插入文字（取一次就清空，避免重复插入）。
+  String? takePendingInsert() {
+    final text = _pendingInsert;
+    _pendingInsert = null;
+    return text;
   }
 
   // ───────────────────────────── 日历 ─────────────────────────────
@@ -1090,10 +1811,13 @@ class AppState extends ChangeNotifier implements LibraryHost {
     if (current == null) return;
     if (title != null) _pendingTitle = title;
     if (body != null) _pendingBody = body;
+    final wasDirty = _status == SaveStatus.dirty && _pendingId == current.id;
     _pendingId = current.id;
     _status = SaveStatus.dirty;
     _lastError = null;
-    notifyListeners();
+    // 只有「刚变脏」才广播：连续打字时状态没变，不必要地重建整个首页
+    // （编辑器自己会重绘），长文下这是白花的布局时间。
+    if (!wasDirty) notifyListeners();
     _saveDebounce?.cancel();
     if (immediate) {
       unawaited(flushNow());
@@ -1103,7 +1827,10 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }
 
   @override
-  Future<void> flushNow() async {
+  Future<void> flushNow({
+    bool forceSnapshot = false,
+    bool snapshot = true,
+  }) async {
     _saveDebounce?.cancel();
     final id = _pendingId;
     if (id == null) return;
@@ -1123,6 +1850,13 @@ class AppState extends ChangeNotifier implements LibraryHost {
       if (_selected?.id == id) _selected = saved;
       _status = SaveStatus.saved;
       _lastError = null;
+      if (snapshot) {
+        _snapshotEntrySafe(
+          saved.id,
+          reason: forceSnapshot ? 'exit' : 'auto',
+          force: forceSnapshot,
+        );
+      }
     } catch (error) {
       _status = SaveStatus.error;
       _lastError = error.toString();
@@ -1134,9 +1868,276 @@ class AppState extends ChangeNotifier implements LibraryHost {
   bool get hasUnsavedChanges => _pendingId != null;
 
   Future<void> togglePin(Entry entry) async {
-    await flushNow();
+    await flushNow(snapshot: false);
     entryRepo.setPinned(entry.id, !entry.pinned);
     await refresh();
+    _snapshotEntrySafe(entry.id, reason: 'pin', force: true);
+  }
+
+  // ───────────────────────────── 历史版本 ─────────────────────────────
+
+  DateTime _now() => revisionClock?.call() ?? DateTime.now();
+
+  /// 某篇（或它的某条子笔记）的历史，新 → 旧，不带正文。
+  List<EntryRevision> revisionsOf(String entryId, {String? noteFilename}) {
+    return revisionRepo.list(
+      entryId,
+      kind: noteFilename == null
+          ? EntryRevision.kindEntry
+          : EntryRevision.kindNote,
+      target: noteFilename ?? '',
+    );
+  }
+
+  /// 取某一版的正文（列表不带正文，预览时按 id 取）。
+  String? revisionBody(String revisionId) => revisionRepo.bodyOf(revisionId);
+
+  /// 当前子笔记的正文；文件名对不上时返回 null。
+  String? noteTextOf(String entryId, String filename) {
+    for (final attachment in attachmentRepo.listByEntry(entryId)) {
+      if (attachment.filename != filename) continue;
+      return attachmentText(attachment);
+    }
+    return null;
+  }
+
+  /// 手动存一版（历史面板里的「为当前存一版」）。
+  ///
+  /// 返回 null 表示没变化（内容和上一版完全一样），调用方不必提示成功。
+  Future<EntryRevision?> saveRevisionNow({
+    String? noteFilename,
+    String? noteTitle,
+  }) async {
+    final entry = _selected;
+    if (entry == null) return null;
+    if (noteFilename == null) {
+      await flushNow(snapshot: false);
+      final fresh = entryRepo.findById(entry.id);
+      if (fresh == null) return null;
+      final before = revisionRepo.countFor(fresh.id);
+      final revision = _writeEntryRevision(
+        fresh,
+        reason: 'manual',
+        force: true,
+      );
+      if (revision == null) return null;
+      // 内容与上一版一样时不会真写库：只有条数变多才算存成功。
+      return revisionRepo.countFor(fresh.id) > before ? revision : null;
+    }
+    final fresh = entryRepo.findById(entry.id) ?? entry;
+    final text = noteTextOf(fresh.id, noteFilename);
+    if (text == null) return null;
+    final before = revisionRepo.countFor(
+      fresh.id,
+      kind: EntryRevision.kindNote,
+      target: noteFilename,
+    );
+    final revision = _writeNoteRevision(
+      fresh.id,
+      filename: noteFilename,
+      title: noteTitle ?? noteFilename,
+      text: text,
+      reason: 'manual',
+      force: true,
+    );
+    if (revision == null) return null;
+    return revisionRepo.countFor(
+              fresh.id,
+              kind: EntryRevision.kindNote,
+              target: noteFilename,
+            ) >
+            before
+        ? revision
+        : null;
+  }
+
+  /// 恢复到某一版。
+  ///
+  /// 恢复前会先把「当前内容」存一版（reason = before-restore），所以恢复本身
+  /// 也可以再被恢复回来；恢复后 [contentEpoch] 自增，编辑器据此整体重载。
+  Future<void> restoreRevision(EntryRevision revision) async {
+    final entry = entryRepo.findById(revision.entryId);
+    if (entry == null) {
+      throw StateError('这篇日记已经不在了（可能在回收站里被彻底删除）');
+    }
+    final issue = _contentEpoch;
+    final body = revision.body ?? revisionRepo.bodyOf(revision.id) ?? '';
+
+    if (revision.isNote) {
+      Attachment? note;
+      for (final attachment in attachmentRepo.listByEntry(entry.id)) {
+        if (attachment.filename == revision.target) {
+          note = attachment;
+          break;
+        }
+      }
+      if (note == null) {
+        throw StateError('子笔记「${revision.target}」已经被删除了');
+      }
+      final current = attachmentText(note) ?? '';
+      _writeNoteRevision(
+        entry.id,
+        filename: note.filename,
+        title: note.filename,
+        text: current,
+        reason: 'before-restore',
+        force: true,
+      );
+      await saveMarkdownNote(
+        entry,
+        filename: note.filename,
+        text: body,
+        existing: note,
+      );
+      _contentEpoch = issue + 1;
+      notifyListeners();
+      return;
+    }
+
+    await flushNow(snapshot: false);
+    final fresh = entryRepo.findById(entry.id) ?? entry;
+    _writeEntryRevision(fresh, reason: 'before-restore', force: true);
+
+    final saved = entryRepo.saveContent(
+      entry.id,
+      title: revision.title,
+      body: body,
+    );
+    tagRepo.setTags(entry.id, revision.tags);
+    entryRepo.setPinned(entry.id, revision.pinned);
+    _reindexEntryLinks(saved.id, saved.bodyMd);
+    _pendingId = null;
+    _pendingTitle = saved.title;
+    _pendingBody = saved.bodyMd;
+    _status = SaveStatus.saved;
+    _lastError = null;
+    _contentEpoch = issue + 1;
+    await refresh();
+    ragController.scheduleReindex(entry.id);
+    notifyListeners();
+  }
+
+  EntryRevision? _writeEntryRevision(
+    Entry entry, {
+    required String reason,
+    required bool force,
+  }) {
+    try {
+      // 空白草稿不留版本：新建后什么都没写就切走，不该占一条历史。
+      if (entry.isBlank) return null;
+      final tags = tagRepo.tagsOf(entry.id);
+      final latest = revisionRepo.latest(entry.id);
+      if (latest != null) {
+        final hash = RevisionRepository.hashOf(
+          title: entry.title,
+          body: entry.bodyMd,
+          tags: tags,
+          pinned: entry.pinned,
+        );
+        if (hash == latest.contentHash) return latest;
+        if (!force && _now().difference(latest.createdAt) < revisionBucket) {
+          return latest;
+        }
+      }
+      final revision = revisionRepo.insert(
+        entryId: entry.id,
+        kind: EntryRevision.kindEntry,
+        title: entry.title,
+        body: entry.bodyMd,
+        tags: tags,
+        pinned: entry.pinned,
+        reason: reason,
+        at: _now(),
+      );
+      revisionRepo.prune(
+        entry.id,
+        now: _now(),
+        keep: _revisionKeep,
+        dailyDays: _revisionDailyDays,
+      );
+      return revision;
+    } on Object {
+      // 快照是附加能力：写历史失败绝不能把正文保存也带崩。
+      return null;
+    }
+  }
+
+  EntryRevision? _writeNoteRevision(
+    String entryId, {
+    required String filename,
+    required String title,
+    required String text,
+    required String reason,
+    required bool force,
+  }) {
+    try {
+      final latest = revisionRepo.latest(
+        entryId,
+        kind: EntryRevision.kindNote,
+        target: filename,
+      );
+      final hash = RevisionRepository.hashOf(
+        title: title,
+        body: text,
+        tags: const <String>[],
+        pinned: false,
+      );
+      if (latest != null) {
+        if (hash == latest.contentHash) return latest;
+        if (!force && _now().difference(latest.createdAt) < revisionBucket) {
+          return latest;
+        }
+      }
+      final revision = revisionRepo.insert(
+        entryId: entryId,
+        kind: EntryRevision.kindNote,
+        target: filename,
+        title: title,
+        body: text,
+        tags: const <String>[],
+        pinned: false,
+        reason: reason,
+        at: _now(),
+      );
+      revisionRepo.prune(
+        entryId,
+        kind: EntryRevision.kindNote,
+        target: filename,
+        now: _now(),
+        keep: _revisionKeep,
+        dailyDays: _revisionDailyDays,
+      );
+      return revision;
+    } on Object {
+      return null;
+    }
+  }
+
+  void _snapshotEntrySafe(
+    String entryId, {
+    required String reason,
+    bool force = false,
+  }) {
+    final entry = entryRepo.findById(entryId);
+    if (entry == null) return;
+    _writeEntryRevision(entry, reason: reason, force: force);
+  }
+
+  void _snapshotNoteSafe(
+    String entryId, {
+    required String filename,
+    required String text,
+    required String reason,
+    bool force = false,
+  }) {
+    _writeNoteRevision(
+      entryId,
+      filename: filename,
+      title: filename,
+      text: text,
+      reason: reason,
+      force: force,
+    );
   }
 
   // ───────────────────────────── 删除 / 回收站 ─────────────────────────────
@@ -1155,6 +2156,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   Future<void> purgeEntry(Entry entry) async {
     attachmentRepo.deleteByEntry(entry.id);
+    revisionRepo.deleteByEntry(entry.id);
     entryRepo.purge(entry.id);
     try {
       mdLinks.deleteEntry(entry.id);
@@ -1226,6 +2228,12 @@ class AppState extends ChangeNotifier implements LibraryHost {
       blob: blob,
       isImage: isImageFileName(filename),
     );
+  }
+
+  /// 设置附件组（标签）：正文 `[[组:名]]` 按此分组引用。
+  void setAttachmentTags(Attachment attachment, List<String> tags) {
+    attachmentRepo.setTags(id: attachment.id, tags: tags);
+    notifyListeners();
   }
 
   /// 把剪贴板里的图片（Windows 截图）落成附件；剪贴板没有图片时返回 null。
@@ -1309,10 +2317,10 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }
 
   Future<ExportResult?> exportLibrary() async {
-    final dir = await pickDirectory(title: '选择整库导出目录');
+    final dir = await pickDirectory(title: '选择导出位置（生成 .zip 压缩包）');
     if (dir == null) return null;
     await flushNow();
-    return markdownIo.exportAll(dir);
+    return markdownIo.exportZip(dir);
   }
 
   Future<ImportResult?> importLibrary() async {
@@ -1419,7 +2427,10 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   void setEditorFontSize(double size) {
     appearance.setEditorFontSize(size);
-    metaRepo.set('editor_font_size', appearance.editorFontSize.round().toString());
+    metaRepo.set(
+      'editor_font_size',
+      appearance.editorFontSize.round().toString(),
+    );
     notifyListeners();
   }
 

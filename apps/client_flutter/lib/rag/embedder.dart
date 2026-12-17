@@ -2,22 +2,23 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'llama_engine.dart';
 import 'resilience.dart';
 
 /// 文本向量化。
 ///
-/// 默认走本地 Ollama（`/api/embed`）；[HashingEmbedder] 只用于离线自检与单元测试。
+/// 默认走内置 llama.cpp 引擎（`/v1/embeddings`）；[HashingEmbedder] 只用于离线自检与单元测试。
 abstract class Embedder {
   /// 写进索引元数据的模型标识；变了就整库重建。
   String get modelId;
 
-  /// 向量维度；第一次调用 [embed] 之前可能未知（Ollama 由响应决定）。
+  /// 向量维度；第一次调用 [embed] 之前可能未知（由响应决定）。
   int? get dimension;
 
   Future<List<List<double>>> embed(List<String> texts);
 }
 
-/// 本地模型不可用（没装 Ollama、模型没拉、连接失败）。
+/// 本地模型不可用（缺二进制、缺模型、连接失败）。
 class EmbedderUnavailable implements Exception {
   EmbedderUnavailable(this.message);
 
@@ -27,47 +28,31 @@ class EmbedderUnavailable implements Exception {
   String toString() => message;
 }
 
-/// 本地 Ollama 的 embedding 接口。
-class OllamaEmbedder implements Embedder {
-  OllamaEmbedder({
-    this.baseUrl = 'http://127.0.0.1:11434',
+/// 内置 llama.cpp 引擎的 embedding（OpenAI `/v1/embeddings`）。
+///
+/// 实例由 [LlamaEngine] 懒启动（`--embeddings`），向量不出本机；
+/// 模型换实现后 `modelId` 变化，索引按既有规则提示整库重建。
+class LlamaEmbedder implements Embedder {
+  LlamaEmbedder({
     this.model = 'bge-m3',
+    LlamaEngine? engine,
     this.timeout = const Duration(minutes: 2),
-  });
+  }) : _engine = engine ?? LlamaEngine.shared;
 
-  final String baseUrl;
   final String model;
   final Duration timeout;
+  final LlamaEngine _engine;
 
   int? _dimension;
 
   @override
-  String get modelId => 'ollama:$model';
+  String get modelId => 'llama:$model';
 
   @override
   int? get dimension => _dimension;
 
-  /// 探测 Ollama 是否在线、模型是否存在。
-  Future<bool> isAvailable() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-    try {
-      final request = await client.getUrl(Uri.parse('$baseUrl/api/tags'));
-      final response = await request.close();
-      final body = await response.transform(utf8.decoder).join();
-      if (response.statusCode != 200) return false;
-      final decoded = jsonDecode(body);
-      final models = decoded is Map ? decoded['models'] : null;
-      if (models is! List) return true;
-      return models.any((item) {
-        final name = item is Map ? '${item['name'] ?? ''}' : '';
-        return name == model || name.startsWith('$model:');
-      });
-    } on Object {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
-  }
+  /// 二进制与模型文件是否就位（不真启动）。
+  Future<bool> isAvailable() async => _engine.preflight(model) == null;
 
   @override
   Future<List<List<double>>> embed(List<String> texts) async {
@@ -76,41 +61,43 @@ class OllamaEmbedder implements Embedder {
   }
 
   Future<List<List<double>>> _embedOnce(List<String> texts) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+    final handle = await _engine.ensure(model, embeddings: true);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 5);
     try {
-      final request = await client.postUrl(Uri.parse('$baseUrl/api/embed'));
+      final request = await client.postUrl(
+        Uri.parse('${handle.baseUrl}/embeddings'),
+      );
       request.headers.contentType = ContentType.json;
       request.write(jsonEncode(<String, Object>{'model': model, 'input': texts}));
       final response = await request.close().timeout(timeout);
       final body = await response.transform(utf8.decoder).join();
       if (response.statusCode != 200) {
         throw EmbedderUnavailable(
-          'Ollama 返回 ${response.statusCode}：${_short(body)}（模型 $model 是否已拉取？）',
+          '内置引擎返回 ${response.statusCode}：${_short(body)}',
         );
       }
       final decoded = jsonDecode(body);
-      final raw = decoded is Map ? decoded['embeddings'] : null;
+      final raw = decoded is Map ? decoded['data'] : null;
       if (raw is! List || raw.length != texts.length) {
-        throw EmbedderUnavailable('Ollama 响应异常：embeddings 数量不匹配');
+        throw EmbedderUnavailable('内置引擎响应异常：embedding 数量不匹配');
       }
       final result = <List<double>>[];
       for (final item in raw) {
-        if (item is! List || item.isEmpty) {
-          throw EmbedderUnavailable('Ollama 返回了空向量');
+        final vector = item is Map ? item['embedding'] : null;
+        if (vector is! List || vector.isEmpty) {
+          throw EmbedderUnavailable('内置引擎返回了空向量');
         }
-        result.add(normalize(item.map((v) => (v as num).toDouble()).toList()));
+        result.add(normalize(vector.map((v) => (v as num).toDouble()).toList()));
       }
       _dimension = result.first.length;
       return result;
     } on SocketException catch (error) {
-      throw EmbedderUnavailable(
-        '连不上本地 Ollama（$baseUrl）：${error.message}。'
-        '先安装 Ollama 并执行 `ollama pull $model`。',
-      );
+      throw EmbedderUnavailable('连不上内置引擎（${handle.baseUrl}）：${error.message}');
     } on HttpException catch (error) {
-      throw EmbedderUnavailable('本地 Ollama 请求失败：${error.message}');
+      throw EmbedderUnavailable('内置引擎请求失败：${error.message}');
     } on FormatException {
-      throw EmbedderUnavailable('Ollama 响应不是合法 JSON');
+      throw EmbedderUnavailable('内置引擎响应不是合法 JSON');
     } finally {
       client.close(force: true);
     }

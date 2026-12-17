@@ -60,14 +60,10 @@ token 估算：中日韩字符按 1 个、其它字符按 4 个算 1 个（不�
 
 ## 6. 本地模型
 
-默认走本地 Ollama：
+默认走内置 llama.cpp 引擎（随程序分发，自动选 CUDA/Vulkan/CPU）：
 
-```bash
-ollama pull bge-m3
-```
-
-- 地址默认 `http://127.0.0.1:11434`，模型默认 `bge-m3`（1024 维）；
-- 连不上 / 没拉模型时抛 `EmbedderUnavailable`，界面会提示安装，不会影响日记功能；
+- 向量模型默认 `bge-m3`（1024 维），首次使用自动下载到 `llama/models/`；
+- 引擎/模型不可用时抛 `EmbedderUnavailable`，界面会提示，不会影响日记功能；
 - `HashingEmbedder` 只是离线自检用（无模型、确定性），**语义质量很差**，不要用于真实使用。
 
 ## 7. 命令行（2.0.1 验收入口）
@@ -76,7 +72,7 @@ ollama pull bge-m3
 # 建/更新索引（增量）
 dart run tool/rag_search.dart --root <库目录> --reindex
 
-# 没有 Ollama 时自检链路
+# 内置引擎不可用时自检链路
 dart run tool/rag_search.dart --root <库目录> --reindex --fake-embedder
 
 # 检索
@@ -94,12 +90,12 @@ dart run tool/rag_search.dart --root <库目录> "发票" --json --k 5
 | 文件 | 说明 |
 |---|---|
 | `lib/rag/chunker.dart` | Markdown 切片、附件切片、token 估算 |
-| `lib/rag/embedder.dart` | `Embedder` 接口、`OllamaEmbedder`、`HashingEmbedder` |
+| `lib/rag/embedder.dart` | `Embedder` 接口、`LlamaEmbedder`（内置引擎）、`HashingEmbedder` |
 | `lib/rag/rag_database.dart` | `rag/index.sqlite` 建表与读写 |
 | `lib/rag/semantic_indexer.dart` | 增量索引（日记 + 附件） |
 | `lib/rag/rag_service.dart` | 对外的索引/检索入口 |
 | `lib/rag/attachment_text.dart` | 文本类附件抽取 |
-| `lib/rag/summarizer.dart` | 摘要生成：`OllamaSummarizer`（/api/chat，JSON）+ `FakeSummarizer` |
+| `lib/rag/summarizer.dart` | 摘要接口与提示词/解析（`SummaryPrompts`）+ `FakeSummarizer`；实现在 `llama_client.dart` / `cloud_client.dart` |
 | `lib/rag/daily_job.dart` | 每日语义管理：增量摘要、job 表、`last_daily_run` |
 | `lib/rag/content_hash.dart` | 条目/附件内容指纹（索引与摘要共用） |
 | `tool/rag_search.dart` | 索引/检索命令行 |
@@ -108,13 +104,13 @@ dart run tool/rag_search.dart --root <库目录> "发票" --json --k 5
 | `lib/rag/soul_job.dart` | 灵魂档案：统计汇总、模型概括、8 KB 预算、版本备份 |
 | `tool/rag_report.dart` | 日报命令行 |
 | `tool/rag_soul.dart` | 灵魂档案命令行 |
-| `lib/rag/answer.dart` | 流式问答（Ollama `/api/chat`，关闭 thinking） |
-| `lib/rag/rag_settings.dart` | 交互/生成/向量模型设置（settings.json） |
+| `lib/rag/answer.dart` | 流式问答接口与提示词（`buildAnswerPrompt`）；实现在 `llama_client.dart` / `cloud_client.dart` |
+| `lib/rag/rag_settings.dart` | 云端与功能开关设置（settings.json）；模型配置在 models.json |
 | `lib/rag/cloud_client.dart` | 云端 OpenAI 兼容客户端（流式问答 + 非流式摘要） |
 | `lib/core/secret_store.dart` | API Key 的 DPAPI 加解密 |
 | `lib/features/rag_page.dart` | RAG 界面（问答 / 日报 / 档案） |
 | `lib/rag/mcp_server.dart` + `tool/mcp_server.dart` | MCP server（只读 6 工具，见 agent-integration.md §6） |
-| `scripts/bench-ollama.ps1` | 本地模型性能测量 |
+| `lib/rag/llama_engine.dart` / `llama_client.dart` / `llama_models.dart` | 内置引擎：进程管理/硬件探测、客户端、模型目录与按需下载 |
 
 ## 9. 每日语义管理（2.0.4）
 
@@ -128,12 +124,12 @@ dart run tool/rag_search.dart --root <库目录> "发票" --json --k 5
   成功后写 `index_meta.last_daily_run`。
 - **失败语义**：模型不可用 → 整次任务 `failed`，**不写** `last_daily_run`，下次启动重试；
   单篇失败（如解析异常）→ `partial`，其它篇继续。
-- **模型**：默认 `qwen3:8b`（Ollama `/api/chat`，`format: json`），可用 `--model` 换小模型。
+- **模型**：默认 `qwen3-8b`（内置引擎，JSON 输出），可用 `--model` 换小模型。
 
 命令行：
 
 ```bash
-# 增量索引 + 摘要（需要 Ollama + qwen3:8b）
+# 增量索引 + 摘要（内置引擎 + qwen3-8b）
 dart run tool/rag_daily.dart --root <库目录>
 
 # 不联网自检
@@ -191,24 +187,15 @@ dart run tool/rag_soul.dart --root <库目录> --show    # 只看现有内容
 
 `get_soul`（MCP 工具）直接返回这个文件；也可以把它贴进任意大模型的 system prompt。
 
-## 12. 本地模型测量（bench-ollama.ps1）
+## 12. 本地模型测量（历史）
 
-`scripts/bench-ollama.ps1` 会：探测 Ollama → 按需拉模型 → 预热（记录加载耗时）→
-跑 3 组中文任务的推理基准（tok/s、总耗时、输出 token）→ 测流式首 token（TTFT）→
-测 `bge-m3` embedding 吞吐，最后把结果写到 `bench-ollama.json`。
+早期用 `scripts/bench-ollama.ps1` 对外部 Ollama 做过基准（该脚本随 v2.18 移除
+Ollama 接入一并删除）。历史实测见 [`docs/bench-ollama.md`](bench-ollama.md)：
+qwen3:8b 约 10.5 tok/s、TTFT 0.8 s；bge-m3 100% GPU，300 字切片约 5.5 条/秒。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\bench-ollama.ps1
-powershell -ExecutionPolicy Bypass -File scripts\bench-ollama.ps1 -Model qwen3:4b -Runs 5
-powershell -ExecutionPolicy Bypass -File scripts\bench-ollama.ps1 -SkipEmbed
-```
-
-前提：`ollama` 已安装且在运行（脚本会在服务未起时尝试 `ollama serve`；找不到 `ollama`
-时可用环境变量 `OLLAMA_BIN` 指定）。模型默认 `qwen3:8b`（约 5.2 GB）与 `bge-m3`（约 1.2 GB），首次会下载。
-
-**这台机器的实测结果**见 [`docs/bench-ollama.md`](bench-ollama.md)：
-qwen3:8b 约 10.5 tok/s、TTFT 0.8 s，30% CPU / 70% GPU 混合推理；bge-m3 100% GPU，
-300 字切片约 5.5 条/秒。
+内置引擎的现成验证入口：`dart run tool/verify_llama_engine.dart`
+（探测 → 懒启动 → embedding → 补全 → 探测 → 清理），实测数据见
+[builtin-engine.md](builtin-engine.md)。
 
 ## 13. RAG 界面（2.0.7）
 
@@ -252,19 +239,19 @@ qwen3:8b 约 10.5 tok/s、TTFT 0.8 s，30% CPU / 70% GPU 混合推理；bge-m3 1
 
 ### 模型设置（v2.7 起并入「设置 → 模型」）
 
-> v2.7 起模型统一由 `models.json` 的 profile + 角色管理（见 `models.md`）；
-> 下表是旧「设置 → RAG 模型」的语义，现作为角色未设置时的迁移回退。
+> 模型统一由 `models.json` 的 profile + 角色管理（见 `models.md`）。
+> v2.18 起外部 Ollama 接入已移除，本地只有内置引擎；旧「设置 → RAG 模型」
+> 的交互/生成/向量/地址四项设置已删除。
 
-| 项 | 作用 | 默认 |
+| 角色 | 作用 | 默认（内置引擎） |
 |---|---|---|
-| 交互模型 | 问答（`/api/chat` 流式） | `qwen3:8b` |
-| 生成模型 | 摘要 / 日报 / soul.md | `qwen3:8b` |
-| 向量模型 | 切片 embedding | `bge-m3` |
-| Ollama 地址 | 本机服务地址 | `http://127.0.0.1:11434` |
+| 问答对话 | 问答（流式） | `qwen3-8b` |
+| 摘要/日报/soul | 摘要 / 日报 / soul.md | `qwen3-8b` |
+| 向量索引 | 切片 embedding | `bge-m3` |
 
-- 存在 `<数据目录>/settings.json`，**全局生效**（不随库切换）；
-- 设置页会「检测本机模型」给出下拉项，改完立即生效；
-- 向量模型或地址变了会关掉旧索引连接，下次检索自动重建。
+- 存在 `<数据目录>/models.json`，**全局生效**（不随库切换）；
+- 角色未设置时回退内置默认模型；
+- 向量模型变了会关掉旧索引连接，下次检索自动重建。
 
 ## 15. 云端模型与隐私（2.0.3）
 

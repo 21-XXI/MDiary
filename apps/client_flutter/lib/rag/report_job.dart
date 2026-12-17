@@ -18,6 +18,7 @@ class DailyReportRun {
     required this.model,
     required this.elapsedMs,
     this.skippedReason,
+    this.cancelled = false,
   });
 
   final int generated;
@@ -27,6 +28,7 @@ class DailyReportRun {
   final String model;
   final int elapsedMs;
   final String? skippedReason;
+  final bool cancelled;
 
   bool get ok => failed == 0;
 
@@ -37,13 +39,14 @@ class DailyReportRun {
     'model': model,
     'elapsedMs': elapsedMs,
     'skippedReason': skippedReason,
+    'cancelled': cancelled,
     if (errors.isNotEmpty) 'errors': errors,
   };
 
   @override
   String toString() {
     if (skippedReason != null) return '日报跳过：$skippedReason';
-    return '日报完成：生成 $generated 天、跳过 $skipped 天'
+    return '${cancelled ? '日报已取消' : '日报完成'}：生成 $generated 天、跳过 $skipped 天'
         '${failed == 0 ? '' : '、失败 $failed 天'}'
         '（$model，${(elapsedMs / 1000).toStringAsFixed(1)}s）';
   }
@@ -112,7 +115,11 @@ class DailyReportJob {
   }
 
   /// 补齐 [最早日记, 昨天] 之间缺失的日报（最多 [maxBackfillDays] 天）。
-  Future<DailyReportRun> backfill({bool force = false}) async {
+  Future<DailyReportRun> backfill({
+    bool force = false,
+    void Function(int done, int total, DateTime day)? onProgress,
+    bool Function()? shouldCancel,
+  }) async {
     final started = _clock();
     final today = DateTime(started.year, started.month, started.day);
     final yesterday = today.subtract(const Duration(days: 1));
@@ -136,14 +143,22 @@ class DailyReportJob {
     var generated = 0;
     var skipped = 0;
     var failed = 0;
+    var cancelled = false;
     final errors = <String>[];
     final cutoff = today.subtract(Duration(days: modelPolishDays));
+    final total = yesterday.difference(start).inDays + 1;
+    var done = 0;
+    onProgress?.call(done, total, start);
 
     for (
       var day = start;
       !day.isAfter(yesterday);
       day = day.add(const Duration(days: 1))
     ) {
+      if (shouldCancel?.call() == true) {
+        cancelled = true;
+        break;
+      }
       try {
         final result = await generate(
           day,
@@ -159,6 +174,8 @@ class DailyReportJob {
         failed++;
         errors.add('${dateKey(day)}：$error');
       }
+      done++;
+      onProgress?.call(done, total, day);
     }
 
     rag.setMeta(lastRunKey, dateKey(today));
@@ -166,7 +183,9 @@ class DailyReportJob {
       id: 'report:${dateKey(today)}',
       kind: 'report',
       targetDate: dateKey(today),
-      status: failed == 0 ? 'done' : 'partial',
+      status: cancelled
+          ? 'cancelled'
+          : (failed == 0 ? 'done' : 'partial'),
       lastError: errors.isEmpty ? null : errors.join('；'),
     );
 
@@ -177,6 +196,7 @@ class DailyReportJob {
       errors: errors,
       model: summarizer.modelId,
       elapsedMs: _clock().difference(started).inMilliseconds,
+      cancelled: cancelled,
     );
   }
 

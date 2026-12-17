@@ -23,6 +23,10 @@ dist/
 *.exe
 *.msix
 *.zip
+*.msi
+
+# WiX 工具链（NuGet wix 3.14.1 解压，见 scripts/make-msi.ps1）
+tools/
 
 # Local data / logs
 *.log

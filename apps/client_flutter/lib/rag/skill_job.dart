@@ -189,7 +189,8 @@ class SkillJob {
     required this.tags,
     required this.distiller,
     this.maxBytes = 16 * 1024,
-    this.maxSamples = 80,
+    this.maxSamples = 2000,
+    this.maxDigestChars = 60000,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -199,6 +200,9 @@ class SkillJob {
   final SkillDistiller distiller;
   final int maxBytes;
   final int maxSamples;
+
+  /// 语料摘要的字符预算：默认 6 万字，尽量覆盖全部日记。
+  final int maxDigestChars;
   final DateTime Function() _clock;
 
   /// `<库目录>/db/skill`。
@@ -296,20 +300,26 @@ class SkillJob {
 
   String buildDigest() {
     final samples = _samples();
+    final total = entries.query().where((entry) => !entry.isDeleted).length;
     final buffer = StringBuffer()
-      ..writeln('总篇数：${entries.query().length}')
+      ..writeln('总篇数：$total')
+      ..writeln('本次取样：${samples.length} 篇（按日期从新到旧）')
       ..writeln('标签：${tags.allNames().take(20).join('、')}')
       ..writeln('样本：');
     for (final line in samples) {
       buffer.writeln('- $line');
     }
+    if (samples.length < total) {
+      buffer.writeln('（语料超出预算，较早的篇目只统计了数量）');
+    }
     return buffer.toString();
   }
 
   List<String> _samples() {
-    final list = entries.query();
+    final list = entries.query().where((entry) => !entry.isDeleted).toList();
     list.sort((a, b) => b.entryDate.compareTo(a.entryDate));
     final result = <String>[];
+    var used = 0;
     for (final entry in list.take(maxSamples)) {
       final summary = (rag.entrySummaryOf(entry.id) ?? '').trim();
       final text = summary.isNotEmpty ? summary : _firstLine(entry.bodyMd);
@@ -317,7 +327,11 @@ class SkillJob {
       final date =
           '${entry.entryDate.year}-${entry.entryDate.month.toString().padLeft(2, '0')}-'
           '${entry.entryDate.day.toString().padLeft(2, '0')}';
-      result.add('$date《${entry.title.trim().isEmpty ? '无标题' : entry.title.trim()}》$clipped');
+      final line =
+          '$date《${entry.title.trim().isEmpty ? '无标题' : entry.title.trim()}》$clipped';
+      if (used + line.length > maxDigestChars && result.isNotEmpty) break;
+      result.add(line);
+      used += line.length;
     }
     return result;
   }

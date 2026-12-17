@@ -6,7 +6,8 @@ enum ToolDomain {
   diaryWrite('write_diary', '写日记'),
   web('web', '联网'),
   appCommand('app_commands', '软件命令'),
-  fsExport('fs_export', '导出到目录');
+  fsExport('fs_export', '导出到目录'),
+  skill('skills', '外部技能');
 
   const ToolDomain(this.key, this.label);
 
@@ -194,6 +195,19 @@ class ToolRegistry {
       description: '软件自检：库/索引/模型配置/最近运行/模型健康度摘要。',
       domain: ToolDomain.diaryRead,
     ),
+    ToolSpec(
+      name: 'run_skill',
+      description: '执行一个已启用的外部技能（提示词/脚本/应用命令）；每次执行都会让用户确认。',
+      domain: ToolDomain.skill,
+      schema: <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'id': <String, Object?>{'type': 'string'},
+          'params': <String, Object?>{'type': 'object'},
+        },
+        'required': <String>['id'],
+      },
+    ),
   ]);
 
   final List<ToolSpec> specs;
@@ -204,6 +218,15 @@ class ToolRegistry {
   bool contains(String name) => _byName.containsKey(name);
 
   Set<String> get names => _byName.keys.toSet();
+
+  /// MCP 进程能真正执行的工具名：`app_*` 依赖应用内命令宿主，技能执行需要
+  /// 询问单确认；无头进程里这两类都调不动，因此不暴露（避免“列得出来却用不了”）。
+  Set<String> get mcpNames => <String>{
+    for (final spec in specs)
+      if (spec.domain != ToolDomain.skill &&
+          !spec.name.startsWith('app_'))
+        spec.name,
+  };
 
   List<Map<String, Object?>> get descriptors =>
       <Map<String, Object?>>[for (final spec in specs) spec.toDescriptor()];
@@ -219,6 +242,7 @@ class ToolRegistry {
         ToolDomain.web => config.allowWebSearch,
         ToolDomain.appCommand => config.allowAppCommands,
         ToolDomain.fsExport => false,
+        ToolDomain.skill => config.allowReadSkill,
       };
       if (allowed) out.add(spec.name);
     }

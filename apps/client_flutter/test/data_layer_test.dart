@@ -47,11 +47,11 @@ void main() {
   });
 
   group('数据库与迁移', () {
-    test('初始化后 user_version = 3 且表齐全', () {
+    test('初始化后 user_version = 6 且表齐全', () {
       final version = db.raw
           .select('PRAGMA user_version')
           .first['user_version'];
-      expect(version, 3);
+      expect(version, 6);
       final tables = db.raw
           .select("SELECT name FROM sqlite_master WHERE type = 'table'")
           .map((row) => row['name'])
@@ -66,8 +66,15 @@ void main() {
           'app_meta',
           'attachment_blobs',
           'attachment_blob_chunks',
+          'entry_revisions',
         ]),
       );
+      // v6：附件组列。
+      final columns = db.raw
+          .select('PRAGMA table_info(attachments)')
+          .map((row) => row['name'])
+          .toSet();
+      expect(columns, contains('tags'));
     });
 
     test('meta 键值可读写', () {
@@ -101,8 +108,11 @@ void main() {
     test('LIKE 通配符被转义，不会误命中', () {
       entries.create(deviceId: 'dev', title: '100% 完成', body: 'a_b');
       entries.create(deviceId: 'dev', title: '其它', body: 'normal');
+      // 纯标点没有 FTS 词元，走 LIKE 兜底，仍是字面匹配而不是通配符。
       expect(entries.query(keyword: '%').length, 1);
       expect(entries.query(keyword: '_').length, 1);
+      expect(entries.query(keyword: '100%').length, 1);
+      expect(entries.query(keyword: 'a_b').length, 1);
     });
 
     test('置顶优先、软删除进回收站、恢复与彻底删除', () {

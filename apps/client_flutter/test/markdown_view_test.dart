@@ -67,6 +67,52 @@ void main() {
     expect(find.textContaining('附件缺失'), findsOneWidget);
   });
 
+  testWidgets('非图片附件被 ![]() 嵌入：显示文件卡片而不是「附件缺失」', (tester) async {
+    final file = File('${tempDir.path}/doc.pdf')
+      ..writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    final hash = 'd' * 64;
+    String? opened;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MarkdownView(
+            data: '![教材.pdf](assets/$hash.pdf)',
+            resolveLocalPath: (reference) => file.path,
+            onOpenLink: (reference) => opened = reference,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.textContaining('附件缺失'), findsNothing);
+    expect(find.byType(Image), findsNothing);
+    expect(find.text('教材.pdf'), findsOneWidget);
+    await tester.tap(find.text('教材.pdf'));
+    expect(opened, 'assets/$hash.pdf');
+  });
+
+  testWidgets('[[组:名]] 渲染成组卡片，点击回传 wiki:组:名', (tester) async {
+    String? opened;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MarkdownView(
+            data: '资料见 [[组:教材]]',
+            resolveLocalPath: (reference) => null,
+            onOpenLink: (reference) => opened = reference,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('教材'), findsOneWidget);
+    await tester.tap(find.text('教材'));
+    expect(opened, 'wiki:组:教材');
+  });
+
   testWidgets('引用里带文件名：预览显示彩色名字，点一下就打开', (tester) async {
     final file = File('${tempDir.path}/pic.png')..writeAsBytesSync(tinyPng);
     String? opened;

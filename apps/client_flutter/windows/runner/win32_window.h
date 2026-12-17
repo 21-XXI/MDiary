@@ -2,6 +2,7 @@
 #define RUNNER_WIN32_WINDOW_H_
 
 #include <windows.h>
+#include <shellapi.h>
 
 #include <functional>
 #include <memory>
@@ -90,6 +91,15 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
+  // System tray: closing the window hides it to the tray instead of exiting.
+  // Left-click the tray icon restores the window; right-click opens a menu
+  // with the real exit entry (which goes through the normal close path so
+  // the Flutter engine can flush pending writes).
+  void AddTrayIcon();
+  void RemoveTrayIcon();
+  void RestoreFromTray();
+  void ShowTrayMenu();
+
   bool quit_on_close_ = false;
 
   // window handle for top level window.
@@ -97,6 +107,11 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+
+  NOTIFYICONDATAW tray_icon_{};
+  bool tray_added_ = false;
+  bool force_exit_ = false;
+  UINT taskbar_created_message_ = 0;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

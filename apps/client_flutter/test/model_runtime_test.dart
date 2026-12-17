@@ -7,7 +7,6 @@ import 'package:path/path.dart' as p;
 import 'package:mdiary/rag/cloud_client.dart';
 import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/model_runtime.dart';
-import 'package:mdiary/rag/rag_settings.dart';
 
 /// 起一个假的 OpenAI 兼容服务：返回指定状态码/正文，并记录命中次数。
 class _FakeCloud {
@@ -93,7 +92,6 @@ void main() {
         roleProfiles: roles,
         fallbackRoles: fallbacks,
       ),
-      settings: const RagSettings(),
       decrypt: (cipher) => cipher.isEmpty ? null : 'sk-test',
       statsPath: statsPath,
     );
@@ -229,7 +227,6 @@ void main() {
           roleProfiles: const <ModelRole, String>{ModelRole.chat: 'p1'},
           fallbackRoles: const <ModelRole, String>{ModelRole.chat: 'p2'},
         ),
-        settings: const RagSettings(),
         decrypt: (cipher) => cipher.isEmpty ? null : 'sk-test',
         statsPath: statsPath,
       );

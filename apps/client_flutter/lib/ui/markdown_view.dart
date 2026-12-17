@@ -7,6 +7,8 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../core/emoji.dart';
 import '../modules/module_spec.dart';
 import 'markdown_extras.dart';
+import 'md_fix/md_image_size.dart';
+import 'md_fix/md_links.dart' show attachmentGroupPrefix;
 
 /// Markdown 预览。附件图片走本地内容寻址库；找不到时给出可见的占位提示，
 /// 而不是静默空白（对应验收 D2/E1）。
@@ -176,6 +178,10 @@ class MarkdownView extends StatelessWidget {
             onTap: open,
           );
         }
+        // 非图片附件被 `![]()` 嵌入：按文件卡片显示，不误报缺失。
+        if (!isImageRef(reference)) {
+          return _AttachmentChip(label: name, missing: false, onTap: open);
+        }
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(
@@ -190,8 +196,8 @@ class MarkdownView extends StatelessWidget {
                     fit: BoxFit.contain,
                     cacheWidth: 1600,
                     errorBuilder: (context, error, stack) => _AttachmentChip(
-                      label: '附件缺失：$name',
-                      missing: true,
+                      label: '无法预览：$name',
+                      missing: false,
                       onTap: open,
                     ),
                   ),
@@ -208,6 +214,7 @@ class MarkdownView extends StatelessWidget {
       },
     );
   }
+
   String _attachmentName(String reference, String? alt) {
     final fromAlt = (alt ?? '').trim();
     if (fromAlt.isNotEmpty && fromAlt != reference) return fromAlt;
@@ -295,6 +302,38 @@ class _WikiLinkBuilder extends MarkdownElementBuilder {
   ) {
     final slug = element.textContent;
     final scheme = Theme.of(context).colorScheme;
+    if (slug.startsWith(attachmentGroupPrefix)) {
+      final group = slug.substring(attachmentGroupPrefix.length);
+      return GestureDetector(
+        onTap: () => onTap(slug),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: scheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                Icons.folder_outlined,
+                size: 14,
+                color: scheme.onSecondaryContainer,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                group.isEmpty ? '附件组' : group,
+                style: (preferredStyle ?? parentStyle ?? const TextStyle())
+                    .copyWith(
+                      color: scheme.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return GestureDetector(
       onTap: () => onTap(slug),
       child: Text(

@@ -11,7 +11,7 @@
 - 日记以 Markdown 明文保存，**本地 SQLite 是唯一真源**，磁盘 `.md` 只是导出物（避免双真源，project.md R2）。
 - 附件按内容哈希（sha256）去重，**字节存进数据库**，磁盘目录只是可重建的缓存。
 - RAG 产物放独立索引库与生成物文件，**可由日记库重建**，不污染真源。
-- AI 默认全本地（Ollama）；云端模型需显式开启，API Key 用 Windows DPAPI 加密；**向量索引始终本地**。
+- AI 默认全本地（内置 llama.cpp 引擎）；云端模型需显式开启，API Key 用 Windows DPAPI 加密；**向量索引始终本地**。
 - monorepo：当前只有 `apps/client_flutter/` 一个可交付物；`services/go_api/`、`infra/` 留给 v3.0。
 
 技术栈刻意极简（pubspec 仅 9 个直接依赖）：Flutter stable + Dart 3、手写 SQL（`sqlite3` 2.x）、
@@ -234,7 +234,7 @@ entries / attachments（主库，只读）
   （CJK 按 1 token、其它 4 字符 1 token 估算）；切片前缀《标题》日期·标签
 → 附件索引：所有附件一条元数据 chunk；文本类抽全文（≤200KB）再切；
   PDF 暂只留元数据；图片不调视觉模型
-→ OllamaEmbedder（默认 bge-m3，1024 维，L2 归一化 float32 BLOB）→ chunk_vec
+→ LlamaEmbedder（内置引擎，默认 bge-m3，1024 维，L2 归一化 float32 BLOB）→ chunk_vec
 → Summarizer：chunk 摘要 → entry_summary + 标签建议（只展示，不改用户标签）
 ```
 
@@ -281,12 +281,12 @@ RRF 融合 `1/(60+rank)` 取前 k。返回 kind / label / 日期 / 片段 / entr
 | generate | 摘要、日报、soul、蒸馏 | 本地 / 云端 |
 | segment | 分词切分 | 本地 / 云端 |
 | memory | 记忆对话 | 本地 / 云端 |
-| embed | 向量索引 | **仅本地 Ollama（向量不出本机）** |
+| embed | 向量索引 | **仅内置引擎（向量不出本机）** |
 
 首次启动从旧 `settings.json` 自动迁移；角色未设置回退旧设置，升级不炸。
 云端走 `cloud_client.dart`（OpenAI 兼容，流式问答 + 非流式生成），需显式开启（二次确认弹窗），
 Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检，语义质量差，不用于真实使用。
-模型基准见 `docs/bench-ollama.md`（qwen3:8b 热态 ~10.5 tok/s 适合后台批量；bge-m3 ~5.5 切片/秒）。
+模型基准见 `docs/builtin-engine.md`（CUDA 全量 offload；历史 Ollama 对照数据在 `docs/bench-ollama.md`）。
 
 ### 6.6 内置 agent（v2.7.1）：固定链路，不是通用工具循环
 
@@ -340,7 +340,7 @@ Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检
 - Git 规范：Conventional Commits；提交前 `git diff --staged` 自审，正文按 `.gitmessage`
   五段（改动/原因/风险/验证/回滚）；功能/发布提交配 `docs/reviews/YYYYMMDD-<topic>.md`
   （纯文档提交可省略）；`scripts/check-commits.ps1` 核验（走 `git log --grep`，避开 PS 5.1 GBK 解码问题）。
-- 其它脚本：`smoke.ps1`（冒烟）、`bench-ollama.ps1`（模型基准）、`install-skill.ps1`（装 skill）。
+- 其它脚本：`smoke.ps1`（冒烟）、`fetch-llama-server.ps1`（内置引擎后端下载/组装）、`package.ps1`（出包）、`install-skill.ps1`（装 skill）。
 
 ## 9. 依赖清单（pubspec.yaml，v2.8.2）
 

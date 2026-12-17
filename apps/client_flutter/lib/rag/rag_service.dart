@@ -114,7 +114,7 @@ class RagService {
     MarkdownChunker? chunker,
   }) {
     final database = RagDatabase.open(indexPathFor(libraryRoot));
-    final effectiveEmbedder = embedder ?? OllamaEmbedder();
+    final effectiveEmbedder = embedder ?? LlamaEmbedder(model: 'bge-m3');
     return RagService(
       libraryRoot: libraryRoot,
       database: database,
@@ -145,7 +145,7 @@ class RagService {
     final indexPath = indexPathFor(libraryRoot);
     if (!File(indexPath).existsSync()) return null;
     final database = RagDatabase.readOnly(indexPath);
-    final effectiveEmbedder = embedder ?? OllamaEmbedder();
+    final effectiveEmbedder = embedder ?? LlamaEmbedder(model: 'bge-m3');
     return RagService(
       libraryRoot: libraryRoot,
       database: database,

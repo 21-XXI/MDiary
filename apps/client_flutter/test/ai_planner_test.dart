@@ -162,7 +162,7 @@ void main() {
     await expectLater(
       planner.plan(
         text: 'x',
-        params: StudyPlanParams(startDate: DateTime(2026, 12, 9), days: 0),
+        params: StudyPlanParams(startDate: DateTime(2026, 12, 9), days: 61),
       ),
       throwsA(isA<SegmenterException>()),
     );
@@ -174,9 +174,9 @@ void main() {
         ModelProfile(
           id: 'seg',
           name: 'seg',
-          provider: 'ollama',
-          baseUrl: 'http://127.0.0.1:11434',
-          model: 'qwen3:8b',
+          provider: 'llama',
+          baseUrl: '',
+          model: 'qwen3-8b',
         ),
       ],
       roleProfiles: <ModelRole, String>{ModelRole.segment: 'seg'},
@@ -235,14 +235,59 @@ void main() {
       tags: plan.days.first.tags,
       attachments: plan.days.first.attachments,
     );
-    final imported = await state.importPlanDays(
-      <SegmentDay>[edited],
-      sourceDirectory: sandbox.path,
-    );
+    final imported = await state.importPlanDays(<SegmentDay>[
+      edited,
+    ], sourceDirectory: sandbox.path);
     expect(imported, 1);
     final created = entries.query();
     expect(created.single.title, 'D1 · 改过的标题');
     expect(attachments.listByEntry(created.single.id).length, 1);
+    state.dispose();
+    db.dispose();
+  }, skip: skip);
+
+  test('importPlanDays：非图片附件用链接语法，不追加图片嵌入', () async {
+    final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
+    final entries = EntryRepository(db);
+    final attachments = AttachmentRepository(db);
+    final tags = TagRepository(db);
+    final store = AttachmentStore(
+      Directory(p.join(sandbox.path, 'attachments')),
+      blobs: attachments,
+    );
+    File(p.join(sandbox.path, 'a.pdf'))
+        .writeAsBytesSync(<int>[0x25, 0x50, 0x44, 0x46]);
+    final state = AppState(
+      db: db,
+      entryRepo: entries,
+      attachmentRepo: attachments,
+      metaRepo: MetaRepository(db),
+      tagRepository: tags,
+      store: store,
+      markdownIo: MarkdownIo(
+        entries: entries,
+        attachments: attachments,
+        store: store,
+      ),
+      filePicker: () async => null,
+      directoryPicker: (title) async => null,
+      dataRootPath: sandbox.path,
+    );
+    await state.bootstrap();
+    final imported = await state.importPlanDays(<SegmentDay>[
+      SegmentDay(
+        date: DateTime(2026, 12, 9),
+        title: 'D1',
+        body: '## 任务\n- [ ] 读 a.pdf 第 1 章',
+        tags: const <String>['学习计划'],
+        attachments: const <String>['a.pdf'],
+      ),
+    ], sourceDirectory: sandbox.path);
+    expect(imported, 1);
+    final created = entries.query().single;
+    expect(created.bodyMd, contains('[a.pdf](assets/'));
+    expect(created.bodyMd, isNot(contains('![a.pdf]')));
+    expect(attachments.listByEntry(created.id).length, 1);
     state.dispose();
     db.dispose();
   }, skip: skip);
@@ -294,13 +339,11 @@ void main() {
     });
     final result = response!['result']! as Map<String, Object?>;
     expect(result['isError'], isNull);
-    final payload =
-        jsonDecode(
-              ((result['content']! as List<Object?>).first!
-                      as Map<String, Object?>)['text']!
-                  as String,
-            )
-            as Map<String, Object?>;
+    final payload = jsonDecode(
+      ((result['content']! as List<Object?>).first!
+              as Map<String, Object?>)['text']!
+          as String,
+    ) as Map<String, Object?>;
     expect(payload['imported'], 1);
     final created = entries.query();
     expect(created.length, 1);

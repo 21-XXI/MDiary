@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-/// AI 请求的瞬时失败判定：Ollama llama-server 间歇崩溃（500 / 0xc0000409）、
-/// 连接抖动、超时、云端 429/5xx。模型未拉取（404）等持久错误不重试。
+/// AI 请求的瞬时失败判定：llama-server 间歇崩溃（500 / 0xc0000409）、
+/// 连接抖动、超时、云端 429/5xx。模型缺失（404）等持久错误不重试。
 bool isTransientAiError(Object error) {
   if (error is SocketException || error is HttpException || error is TimeoutException) {
     return true;

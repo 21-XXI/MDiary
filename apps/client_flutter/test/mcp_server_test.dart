@@ -618,10 +618,8 @@ void main() {
             .cast<Map<String, Object?>>();
     final names = tools.map((tool) => tool['name']).toList();
     expect(names.toSet().length, names.length, reason: '工具名不应重复');
-    // app_* 只在应用内循环里有（MCP 进程没有命令宿主，故意不暴露）。
-    final sharedNames = ToolRegistry.standard().names
-        .where((name) => !name.startsWith('app_'))
-        .toSet();
+    // app_* 与技能执行都依赖应用内会话（询问单/确认），MCP 进程故意不暴露。
+    final sharedNames = ToolRegistry.standard().mcpNames;
     expect(names, containsAll(sharedNames));
     expect(names.where((name) => '$name'.startsWith('app_')), isEmpty);
     for (final tool in tools) {

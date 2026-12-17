@@ -8,6 +8,7 @@ analyzer:
     - "build/**"
     - "**/*.g.dart"
     - windows/**
+    - web/**
 
 linter:
   rules:

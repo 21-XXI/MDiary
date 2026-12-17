@@ -38,7 +38,7 @@ extension ModelRoleInfo on ModelRole {
   };
 }
 
-/// 一套模型配置（本地 Ollama 或 OpenAI 兼容云端）。
+/// 一套模型配置（内置 llama.cpp 引擎或 OpenAI 兼容云端）。
 class ModelProfile {
   const ModelProfile({
     required this.id,
@@ -56,7 +56,7 @@ class ModelProfile {
   final String id;
   final String name;
 
-  /// `ollama` 或 `openai`。
+  /// `llama`（内置 llama.cpp 引擎，随程序分发）/ `openai`（OpenAI 兼容云端）。
   final String provider;
   final String baseUrl;
   final String model;
@@ -75,6 +75,9 @@ class ModelProfile {
   final int timeoutMs;
 
   bool get isCloud => provider == 'openai';
+
+  /// 内置引擎：llama-server 随程序分发，地址由引擎动态分配。
+  bool get isBuiltin => provider == 'llama';
 
   ModelProfile copyWith({
     String? name,
@@ -115,9 +118,9 @@ class ModelProfile {
   factory ModelProfile.fromJson(Map<String, Object?> json) => ModelProfile(
     id: '${json['id'] ?? ''}',
     name: _text(json['name'], '未命名'),
-    provider: _text(json['provider'], 'ollama'),
-    baseUrl: _text(json['base_url'], RagSettings.defaultBaseUrl),
-    model: _text(json['model'], RagSettings.defaultGenerateModel),
+    provider: _text(json['provider'], 'llama'),
+    baseUrl: _text(json['base_url'], ''),
+    model: _text(json['model'], 'qwen3-8b'),
     apiKeyCipher: json['api_key'] is String ? json['api_key']! as String : '',
     temperature: (json['temperature'] is num)
         ? (json['temperature']! as num).toDouble()
@@ -127,8 +130,7 @@ class ModelProfile {
     timeoutMs: json['timeout_ms'] is int ? json['timeout_ms']! as int : 0,
   );
 
-  String get summary =>
-      isCloud ? '$model · 云端' : '$model · $baseUrl';
+  String get summary => isCloud ? '$model · 云端' : '$model · 内置引擎';
 }
 
 /// 模型配置 + 角色映射。存 `<数据目录>/models.json`。
@@ -137,12 +139,17 @@ class ModelRegistry {
     this.profiles = const <ModelProfile>[],
     this.roleProfiles = const <ModelRole, String>{},
     this.fallbackRoles = const <ModelRole, String>{},
+    this.version = currentVersion,
   });
 
+  /// v2：默认引擎为内置 llama.cpp（旧文件读出来是 1）。
+  static const int currentVersion = 2;
+
+  final int version;
   final List<ModelProfile> profiles;
   final Map<ModelRole, String> roleProfiles;
 
-  /// 角色 → 备用 profile：主模型瞬时失败重试耗尽后回退（仅同地址本地模型生效）。
+  /// 角色 → 备用 profile：主模型瞬时失败重试耗尽后回退（云端备用需有 Key）。
   final Map<ModelRole, String> fallbackRoles;
 
   ModelProfile? byId(String? id) {
@@ -169,10 +176,12 @@ class ModelRegistry {
     List<ModelProfile>? profiles,
     Map<ModelRole, String>? roleProfiles,
     Map<ModelRole, String>? fallbackRoles,
+    int? version,
   }) => ModelRegistry(
     profiles: profiles ?? this.profiles,
     roleProfiles: roleProfiles ?? this.roleProfiles,
     fallbackRoles: fallbackRoles ?? this.fallbackRoles,
+    version: version ?? this.version,
   );
 
   ModelRegistry withProfile(ModelProfile profile) {
@@ -201,6 +210,7 @@ class ModelRegistry {
       profiles: next,
       roleProfiles: roles,
       fallbackRoles: fallbacks,
+      version: version,
     );
   }
 
@@ -225,7 +235,7 @@ class ModelRegistry {
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
-    'version': 1,
+    'version': version,
     'profiles': <Object?>[for (final profile in profiles) profile.toJson()],
     'roles': <String, String>{
       for (final entry in roleProfiles.entries) entry.key.name: entry.value,
@@ -241,16 +251,22 @@ class ModelRegistry {
     if (rawProfiles is List) {
       for (final item in rawProfiles) {
         if (item is Map<String, dynamic>) {
-          profiles.add(ModelProfile.fromJson(item));
+          final profile = ModelProfile.fromJson(item);
+          // 历史遗留的外部 Ollama 配置直接丢弃（该接入方式已移除）。
+          if (profile.provider == 'ollama') continue;
+          profiles.add(profile);
         }
       }
     }
+    final ids = <String>{for (final profile in profiles) profile.id};
     final roles = <ModelRole, String>{};
     final rawRoles = json['roles'];
     if (rawRoles is Map) {
       for (final entry in rawRoles.entries) {
         final role = ModelRole.values.where((r) => r.name == entry.key);
-        if (role.isNotEmpty && entry.value is String) {
+        if (role.isNotEmpty &&
+            entry.value is String &&
+            ids.contains(entry.value)) {
           roles[role.first] = entry.value as String;
         }
       }
@@ -260,7 +276,9 @@ class ModelRegistry {
     if (rawFallbacks is Map) {
       for (final entry in rawFallbacks.entries) {
         final role = ModelRole.values.where((r) => r.name == entry.key);
-        if (role.isNotEmpty && entry.value is String) {
+        if (role.isNotEmpty &&
+            entry.value is String &&
+            ids.contains(entry.value)) {
           fallbacks[role.first] = entry.value as String;
         }
       }
@@ -269,56 +287,93 @@ class ModelRegistry {
       profiles: profiles,
       roleProfiles: roles,
       fallbackRoles: fallbacks,
+      version: json['version'] is int ? json['version']! as int : 1,
     );
   }
 
-  /// 从旧 `settings.json` 迁出一套默认配置。
+  /// 内置引擎的三套默认配置（新装迁移与存量升级共用）。
+  static List<ModelProfile> builtinProfiles() => const <ModelProfile>[
+    ModelProfile(
+      id: 'builtin-chat',
+      name: '内置 · 对话',
+      provider: 'llama',
+      baseUrl: '',
+      model: 'qwen3-8b',
+    ),
+    ModelProfile(
+      id: 'builtin-generate',
+      name: '内置 · 生成',
+      provider: 'llama',
+      baseUrl: '',
+      model: 'qwen3-8b',
+    ),
+    ModelProfile(
+      id: 'builtin-embed',
+      name: '内置 · 向量',
+      provider: 'llama',
+      baseUrl: '',
+      model: 'bge-m3',
+    ),
+  ];
+
+  static const Map<ModelRole, String> _builtinRoles = <ModelRole, String>{
+    ModelRole.chat: 'builtin-chat',
+    ModelRole.generate: 'builtin-generate',
+    ModelRole.segment: 'builtin-generate',
+    ModelRole.memory: 'builtin-chat',
+    ModelRole.embed: 'builtin-embed',
+  };
+
+  /// 存量升级（v1 → v2）：补上内置配置；丢弃已移除的外部 Ollama 配置，
+  /// 把指向它们或未设置的角色切到内置，用户自建/云端配置一律不动。
+  ModelRegistry withBuiltinDefaults() {
+    var next = copyWith(
+      profiles: <ModelProfile>[
+        for (final profile in profiles)
+          if (profile.provider != 'ollama') profile,
+      ],
+    );
+    for (final profile in builtinProfiles()) {
+      if (next.byId(profile.id) == null) next = next.withProfile(profile);
+    }
+    final roles = <ModelRole, String>{};
+    for (final entry in next.roleProfiles.entries) {
+      if (next.byId(entry.value) != null) roles[entry.key] = entry.value;
+    }
+    for (final entry in _builtinRoles.entries) {
+      roles.putIfAbsent(entry.key, () => entry.value);
+    }
+    final fallbacks = <ModelRole, String>{};
+    for (final entry in next.fallbackRoles.entries) {
+      if (next.byId(entry.value) != null) fallbacks[entry.key] = entry.value;
+    }
+    return next.copyWith(
+      roleProfiles: roles,
+      fallbackRoles: fallbacks,
+      version: currentVersion,
+    );
+  }
+
+  /// 从旧 `settings.json` 迁出一套默认配置（新装：默认内置引擎）。
   static ModelRegistry migration(RagSettings settings) {
-    final profiles = <ModelProfile>[
-      ModelProfile(
-        id: 'local-chat',
-        name: '本地 · 对话',
-        provider: 'ollama',
-        baseUrl: settings.baseUrl,
-        model: settings.askModel,
-      ),
-      ModelProfile(
-        id: 'local-generate',
-        name: '本地 · 生成',
-        provider: 'ollama',
-        baseUrl: settings.baseUrl,
-        model: settings.generateModel,
-      ),
-      ModelProfile(
-        id: 'local-embed',
-        name: '本地 · 向量',
-        provider: 'ollama',
-        baseUrl: settings.baseUrl,
-        model: settings.embedModel,
-      ),
-    ];
+    final profiles = builtinProfiles();
     if (settings.cloudEnabled && settings.cloudApiKeyCipher.isNotEmpty) {
-      profiles.add(
-        ModelProfile(
-          id: 'cloud-generate',
-          name: '云端 · 生成',
-          provider: 'openai',
-          baseUrl: settings.cloudBaseUrl,
-          model: settings.cloudModel,
-          apiKeyCipher: settings.cloudApiKeyCipher,
-        ),
+      return ModelRegistry(
+        profiles: <ModelProfile>[
+          ...profiles,
+          ModelProfile(
+            id: 'cloud-generate',
+            name: '云端 · 生成',
+            provider: 'openai',
+            baseUrl: settings.cloudBaseUrl,
+            model: settings.cloudModel,
+            apiKeyCipher: settings.cloudApiKeyCipher,
+          ),
+        ],
+        roleProfiles: _builtinRoles,
       );
     }
-    return ModelRegistry(
-      profiles: profiles,
-      roleProfiles: <ModelRole, String>{
-        ModelRole.chat: 'local-chat',
-        ModelRole.generate: 'local-generate',
-        ModelRole.segment: 'local-generate',
-        ModelRole.memory: 'local-chat',
-        ModelRole.embed: 'local-embed',
-      },
-    );
+    return ModelRegistry(profiles: profiles, roleProfiles: _builtinRoles);
   }
 }
 

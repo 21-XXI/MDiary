@@ -71,6 +71,7 @@ class AssistantStore {
   String get dir => p.join(libraryRoot, 'agent');
   String get sessionsPath => p.join(dir, 'sessions.jsonl');
   String sessionPath(String id) => p.join(dir, 'session-$id.jsonl');
+  String archivePath(String id) => p.join(dir, 'session-$id.archive.jsonl');
   String get legacyChatPath => p.join(dir, 'chat.jsonl');
 
   List<AssistantSession> loadSessions() {
@@ -158,11 +159,15 @@ class AssistantStore {
     replaceAll(id, messages);
   }
 
-  /// 卡片状态更新等：整会话重写（会话上限 200 条滚动截断）。
+  /// 卡片状态更新等：整会话重写（超过 200 条的部分归档，不丢消息）。
   void replaceAll(String id, List<AssistantMessage> messages) {
-    final trimmed = messages.length <= 200
+    final overflow = messages.length <= 200
+        ? const <AssistantMessage>[]
+        : messages.sublist(0, messages.length - 200);
+    final trimmed = overflow.isEmpty
         ? messages
         : messages.sublist(messages.length - 200);
+    if (overflow.isNotEmpty) _archive(id, overflow);
     final file = File(sessionPath(id));
     file.parent.createSync(recursive: true);
     file.writeAsStringSync(
@@ -170,6 +175,51 @@ class AssistantStore {
       flush: true,
     );
     touch(id);
+  }
+
+  /// 溢出消息追加到归档文件；按「时间 + 角色 + 正文」去重，重复调用不会写多份。
+  void _archive(String id, List<AssistantMessage> messages) {
+    final file = File(archivePath(id));
+    final seen = <String>{};
+    if (file.existsSync()) {
+      for (final line in file.readAsLinesSync()) {
+        if (line.trim().isEmpty) continue;
+        try {
+          final decoded = jsonDecode(line);
+          if (decoded is Map<String, dynamic>) {
+            final m = AssistantMessage.fromJson(decoded);
+            seen.add('${m.at.toIso8601String()}|${m.role}|${m.text}');
+          }
+        } on FormatException {
+          // 坏行跳过
+        }
+      }
+    }
+    final buffer = StringBuffer();
+    for (final message in messages) {
+      final key = '${message.at.toIso8601String()}|${message.role}|${message.text}';
+      if (!seen.add(key)) continue;
+      buffer.writeln(jsonEncode(message.toJson()));
+    }
+    if (buffer.isEmpty) return;
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(
+      buffer.toString(),
+      mode: FileMode.append,
+      flush: true,
+    );
+  }
+
+  /// 删除会话（连同归档）；至少保留一个会话由调用方保证。
+  void deleteSession(String id) {
+    for (final path in <String>[sessionPath(id), archivePath(id)]) {
+      final file = File(path);
+      if (file.existsSync()) file.deleteSync();
+    }
+    _writeSessions(<AssistantSession>[
+      for (final session in loadSessions())
+        if (session.id != id) session,
+    ]);
   }
 
   /// 旧记忆对话 chat.jsonl → 默认会话（幂等：迁移后改名 .migrated）。

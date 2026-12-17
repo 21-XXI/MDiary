@@ -15,6 +15,7 @@ import 'package:mdiary/data/database.dart';
 import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
 import 'package:mdiary/rag/embedder.dart';
+import 'package:mdiary/rag/llama_client.dart';
 import 'package:mdiary/rag/rag_service.dart';
 import 'package:mdiary/rag/report_job.dart';
 import 'package:mdiary/rag/summarizer.dart';
@@ -61,7 +62,7 @@ Future<int> _run(List<String> args) async {
 
   final summarizer = options.fake
       ? FakeSummarizer()
-      : OllamaSummarizer(baseUrl: options.baseUrl, model: options.model);
+      : LlamaSummarizer(model: options.model);
 
   final ragService = RagService.open(
     libraryRoot: libraryRoot,
@@ -69,9 +70,7 @@ Future<int> _run(List<String> args) async {
     attachments: attachments,
     tags: tags,
     store: store,
-    embedder: options.fake
-        ? HashingEmbedder()
-        : OllamaEmbedder(baseUrl: options.baseUrl),
+    embedder: options.fake ? HashingEmbedder() : LlamaEmbedder(model: 'bge-m3'),
   );
 
   try {
@@ -180,8 +179,7 @@ const String _usage = '''
   --force          已有日报也重新生成
   --no-model       只写离线骨架，不调用模型
   --fake           用假模型（自检）
-  --model <name>   摘要/日报模型，默认 qwen3:8b
-  --base-url <url> Ollama 地址，默认 http://127.0.0.1:11434
+  --model <name>   摘要/日报模型，默认 qwen3-8b（内置引擎）
   --json           以 JSON 输出
 ''';
 
@@ -193,8 +191,7 @@ class _Options {
     this.noModel = false,
     this.fake = false,
     this.json = false,
-    this.model = 'qwen3:8b',
-    this.baseUrl = 'http://127.0.0.1:11434',
+    this.model = 'qwen3-8b',
   });
 
   final String? root;
@@ -204,7 +201,6 @@ class _Options {
   final bool fake;
   final bool json;
   final String model;
-  final String baseUrl;
 
   static _Options parse(List<String> args) {
     String? root;
@@ -213,8 +209,7 @@ class _Options {
     var noModel = false;
     var fake = false;
     var json = false;
-    var model = 'qwen3:8b';
-    var baseUrl = 'http://127.0.0.1:11434';
+    var model = 'qwen3-8b';
 
     for (var i = 0; i < args.length; i++) {
       final arg = args[i];
@@ -230,8 +225,6 @@ class _Options {
           date = next();
         case '--model':
           model = next();
-        case '--base-url':
-          baseUrl = next();
         case '--force':
           force = true;
         case '--no-model':
@@ -255,7 +248,6 @@ class _Options {
       fake: fake,
       json: json,
       model: model,
-      baseUrl: baseUrl,
     );
   }
 }

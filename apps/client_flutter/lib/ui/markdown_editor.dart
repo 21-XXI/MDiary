@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'undo_stack.dart';
+
 /// 把一行 Markdown 上色：标题、粗体、行内代码、公式、链接。
 List<TextSpan> highlightMarkdownLine(
   String line, {
@@ -71,7 +73,12 @@ List<TextSpan> editorLineSpans(
   required bool inFence,
 }) {
   if (line.trimLeft().startsWith('```')) {
-    return <TextSpan>[TextSpan(text: line, style: base.copyWith(color: code))];
+    return <TextSpan>[
+      TextSpan(
+        text: line,
+        style: base.copyWith(color: code),
+      ),
+    ];
   }
   if (inFence) {
     return <TextSpan>[
@@ -92,8 +99,23 @@ List<TextSpan> editorLineSpans(
 }
 
 /// 带语法高亮的正文控制器。
-class MarkdownEditingController extends TextEditingController {
+///
+/// 同时自己维护一份撤销栈：Flutter 自带的 `UndoHistory` 只记录来自
+/// `EditableText` 的输入，像"勾选任务""命令面板""插入模板"这类直接改
+/// `controller.text` 的编辑它接不住，实测 `undo()` 也不会回退。
+class MarkdownEditingController extends TextEditingController with UndoStack {
   MarkdownEditingController({super.text});
+
+  /// 行 → 高亮 span 的缓存。
+  ///
+  /// `EditableText` 每次文本变化都会重建全部 span；没有缓存时，几千行的长文
+  /// 每敲一个字都要把每一行重新跑一遍正则。行内容没变就直接复用。
+  final Map<String, List<TextSpan>> _spanCache = <String, List<TextSpan>>{};
+  TextStyle? _cacheBase;
+  ColorScheme? _cacheScheme;
+
+  /// 缓存上限：超过就整体清掉，避免长期编辑把内存撑大。
+  static const int _spanCacheLimit = 20000;
 
   @override
   TextSpan buildTextSpan({
@@ -103,13 +125,52 @@ class MarkdownEditingController extends TextEditingController {
   }) {
     final base = style ?? const TextStyle();
     final scheme = Theme.of(context).colorScheme;
-    final children = <TextSpan>[];
+    if (_cacheBase != base || _cacheScheme != scheme) {
+      _spanCache.clear();
+      _cacheBase = base;
+      _cacheScheme = scheme;
+    }
+    if (_spanCache.length > _spanCacheLimit) _spanCache.clear();
+    // 行 → span 之后还要把「同样式且相邻」的片段拼回一段：纯文字的长文每行
+    // 一个 span，几千行就是上万个样式段，排版开销比字符数本身涨得快得多。
+    // 合并后普通段落整体就是一段，只有标题、代码、行内标记会切开。
+    final children = <InlineSpan>[];
+    final pending = StringBuffer();
+    TextStyle? pendingStyle;
+    void flush() {
+      if (pending.isEmpty) return;
+      children.add(TextSpan(text: pending.toString(), style: pendingStyle));
+      pending.clear();
+      pendingStyle = null;
+    }
+
+    void push(InlineSpan span) {
+      if (span is TextSpan &&
+          span.children == null &&
+          span.recognizer == null &&
+          span.text != null) {
+        if (pending.isEmpty || pendingStyle == span.style) {
+          pendingStyle = span.style;
+          pending.write(span.text);
+          return;
+        }
+        flush();
+        pendingStyle = span.style;
+        pending.write(span.text);
+        return;
+      }
+      flush();
+      children.add(span);
+    }
+
     final lines = text.split('\n');
     var inFence = false;
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i];
-      children.addAll(
-        editorLineSpans(
+      final key = inFence ? '1\u0000$line' : '0\u0000$line';
+      var spans = _spanCache[key];
+      if (spans == null) {
+        spans = editorLineSpans(
           line,
           base: base,
           heading: scheme.primary,
@@ -117,13 +178,39 @@ class MarkdownEditingController extends TextEditingController {
           mathColor: scheme.secondary,
           link: scheme.tertiary,
           inFence: inFence,
-        ),
-      );
+        );
+        _spanCache[key] = spans;
+      }
+      for (final span in spans) {
+        push(span);
+      }
       if (line.trimLeft().startsWith('```')) inFence = !inFence;
-      if (i != lines.length - 1) children.add(TextSpan(text: '\n', style: base));
+      if (i != lines.length - 1) push(TextSpan(text: '\n', style: base));
     }
+    flush();
     return TextSpan(style: base, children: children);
   }
+}
+
+/// 程序化改写正文，并让这次改动可以 Ctrl+Z 撤销。
+///
+/// 不能直接写 `controller.text = x`：那个 setter 会把 selection 置成
+/// invalid，而 `EditableText` 内部的 `UndoHistory` 只在「选区有效且文本
+/// 变了」时才入栈，于是勾选任务、改交互模块、全部替换这些操作都撤销不了，
+/// 光标也会跳到文档开头。这里保留（必要时钳制）原光标位置再赋值。
+void writeBodyText(
+  TextEditingController controller,
+  String text, {
+  int? caret,
+}) {
+  final previous = controller.value.selection.baseOffset;
+  var offset = caret ?? previous;
+  if (offset < 0 || offset > text.length) offset = text.length;
+  controller.value = TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: offset),
+    composing: TextRange.empty,
+  );
 }
 
 /// 自动配对：输入 `(`、`[`、`` ` ``、`"`、`'` 时补另一半。
@@ -154,7 +241,8 @@ class AutoPairFormatter extends TextInputFormatter {
             final start = math.min(selected.start, selected.end);
             final end = math.max(selected.start, selected.end);
             final body = oldValue.text.substring(start, end);
-            final replaced = '${oldValue.text.substring(0, start)}$inserted$body$close${oldValue.text.substring(end)}';
+            final replaced =
+                '${oldValue.text.substring(0, start)}$inserted$body$close${oldValue.text.substring(end)}';
             return TextEditingValue(
               text: replaced,
               selection: TextSelection(
@@ -164,16 +252,14 @@ class AutoPairFormatter extends TextInputFormatter {
             );
           }
           // 光标前一个字符是同一个符号：跳过而不是重复插入
-          if (cursor < newValue.text.length &&
-              newValue.text[cursor] == close) {
+          if (cursor < newValue.text.length && newValue.text[cursor] == close) {
             return TextEditingValue(
               text: text,
               selection: TextSelection.collapsed(offset: cursor + 1),
             );
           }
-          final withClose = text.substring(0, cursor) +
-              close +
-              text.substring(cursor);
+          final withClose =
+              text.substring(0, cursor) + close + text.substring(cursor);
           return TextEditingValue(
             text: withClose,
             selection: TextSelection.collapsed(offset: cursor),
@@ -199,7 +285,8 @@ TextEditingValue? continueListOnEnter(TextEditingValue value) {
   final rest = match.group(3)!;
   if (rest.trim().isEmpty) {
     // 空项：删掉这一行前缀
-    final text = value.text.substring(0, lineStart) + value.text.substring(cursor);
+    final text =
+        value.text.substring(0, lineStart) + value.text.substring(cursor);
     return TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: lineStart),
@@ -210,13 +297,17 @@ TextEditingValue? continueListOnEnter(TextEditingValue value) {
       : marker;
   final insert = '\n$indent$next ';
   return TextEditingValue(
-    text: value.text.substring(0, cursor) + insert + value.text.substring(cursor),
+    text:
+        value.text.substring(0, cursor) + insert + value.text.substring(cursor),
     selection: TextSelection.collapsed(offset: cursor + insert.length),
   );
 }
 
 /// Tab / Shift+Tab：缩进或反缩进当前行（有选区则整段）。
-void indentSelection(TextEditingController controller, {required bool outdent}) {
+void indentSelection(
+  TextEditingController controller, {
+  required bool outdent,
+}) {
   final value = controller.value;
   final selection = value.selection;
   final start = selection.isValid ? selection.start : value.text.length;
@@ -231,7 +322,10 @@ void indentSelection(TextEditingController controller, {required bool outdent}) 
   controller.value = TextEditingValue(
     text: text.replaceRange(lineStart, end, changed),
     selection: TextSelection(
-      baseOffset: math.max(lineStart, start + (outdent ? math.min(0, delta) : 2)),
+      baseOffset: math.max(
+        lineStart,
+        start + (outdent ? math.min(0, delta) : 2),
+      ),
       extentOffset: math.max(lineStart, end + delta),
     ),
   );
@@ -266,7 +360,9 @@ class FindReplaceController {
       _select(match.start, match.end);
       return true;
     }
-    final from = _last < 0 ? (controller.selection.baseOffset.clamp(0, text.length)) : _last + 1;
+    final from = _last < 0
+        ? (controller.selection.baseOffset.clamp(0, text.length))
+        : _last + 1;
     final match = _first(pattern.allMatches(text, from));
     if (match == null) {
       final wrapped = _first(pattern.allMatches(text));
@@ -284,7 +380,7 @@ class FindReplaceController {
     final text = controller.text;
     final matches = pattern.allMatches(text).toList();
     if (matches.isEmpty) return 0;
-    controller.text = text.replaceAll(pattern, replacement);
+    writeBodyText(controller, text.replaceAll(pattern, replacement));
     _last = -1;
     return matches.length;
   }
@@ -299,7 +395,9 @@ class FindReplaceController {
     final text = controller.text;
     controller.value = TextEditingValue(
       text: text.replaceRange(selection.start, selection.end, replacement),
-      selection: TextSelection.collapsed(offset: selection.start + replacement.length),
+      selection: TextSelection.collapsed(
+        offset: selection.start + replacement.length,
+      ),
     );
     _last = selection.start + replacement.length;
     return true;
@@ -325,7 +423,10 @@ List<({int offset, int level, String title})> collectHeadings(String text) {
   }
   return result;
 }
-Match? _first(Iterable<Match> matches) => matches.isEmpty ? null : matches.first;
+
+Match? _first(Iterable<Match> matches) =>
+    matches.isEmpty ? null : matches.first;
+
 /// 在光标处插入（有选区则替换）。
 void insertAtCursor(TextEditingController controller, String snippet) {
   final value = controller.value;
@@ -417,9 +518,8 @@ Future<void> showFindReplaceDialog(
             onPressed: () {
               final count = find.replaceAll();
               onChanged();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('替换了 $count 处')),
-              );
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text('替换了 $count 处')));
             },
             child: const Text('全部替换'),
           ),
@@ -483,10 +583,18 @@ Future<void> showCommandPalette(
   required VoidCallback onChanged,
 }) async {
   final commands = <(String, VoidCallback)>[
-    ('插入表格', () => insertAtCursor(controller, '\n| 列1 | 列2 |\n| --- | --- |\n|  |  |\n')),
+    (
+      '插入表格',
+      () =>
+          insertAtCursor(controller, '\n| 列1 | 列2 |\n| --- | --- |\n|  |  |\n'),
+    ),
     ('插入行内公式', () => insertAtCursor(controller, r'$x^2$')),
     ('插入块级公式', () => insertAtCursor(controller, '\n\$\$\nE=mc^2\n\$\$\n')),
-    ('插入 Mermaid', () => insertAtCursor(controller, '\n```mermaid\ngraph TD\nA --> B\n```\n')),
+    (
+      '插入 Mermaid',
+      () =>
+          insertAtCursor(controller, '\n```mermaid\ngraph TD\nA --> B\n```\n'),
+    ),
     ('查找替换', () => showFindReplaceDialog(context, controller, onChanged)),
   ];
   await showDialog<void>(

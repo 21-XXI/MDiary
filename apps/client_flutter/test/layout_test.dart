@@ -95,7 +95,7 @@ void main() {
       );
 
       // 三种视图模式都过一遍
-      for (final mode in <String>['分栏', '预览', '编辑']) {
+      for (final mode in <String>['源码', '渲染']) {
         await tester.tap(find.text(mode));
         await tester.pumpAndSettle();
         expect(
@@ -147,14 +147,14 @@ void main() {
     // 列表里的标题应单行省略，不换行撑高
     expect(find.textContaining('超长标题'), findsWidgets);
 
-    for (final mode in <String>['分栏', '预览']) {
+    for (final mode in <String>['源码', '渲染']) {
       await tester.tap(find.text(mode));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: '$mode 下超长内容不应溢出');
     }
   }, skip: skip);
 
-  testWidgets('左栏下部三级导航：1/2/3 竖排且有可用高度，Agent 在右栏', (tester) async {
+  testWidgets('左栏三级导航常驻：1/2/3 竖排且有可用高度，Agent 在右栏', (tester) async {
     await pumpAt(tester, const Size(1280, 820));
     await tester.tap(find.widgetWithText(FilledButton, '新建日记').first);
     await tester.pumpAndSettle();
@@ -176,7 +176,7 @@ void main() {
     expect(find.text('附件 0'), findsOneWidget);
     expect(find.text('学习笔记'), findsOneWidget);
 
-    // 导航块要有可用高度（不能只剩一个标题条）
+    // 导航是左栏主体，要有可用高度（不能只剩一个标题条）
     final tree = find.byType(LevelTree);
     expect(tree, findsOneWidget);
     expect(
@@ -185,19 +185,20 @@ void main() {
       reason: '1280x820 下三级导航至少 120 高，否则子笔记/附件点不到',
     );
 
-    // Agent 栏是右侧独立一栏：展开后左栏列表仍在
+    // 头部不再有「新建日记」按钮：创建走 Ctrl+N / 空库按钮
+    expect(find.widgetWithText(FilledButton, '新建日记'), findsNothing);
+
+    // Agent 栏是右侧独立一栏：展开后左栏导航仍在
     await tester.tap(find.byTooltip('展开 Agent 栏'));
     await tester.pumpAndSettle();
     expect(find.text('三级导航'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, '新建日记'), findsWidgets);
     expect(tester.takeException(), isNull, reason: '展开 Agent 栏不应溢出');
 
-    // 收起 = 覆盖层消失、只剩一个浮动按钮，列表不再被占位
-    await tester.tap(find.byTooltip('收起覆盖层'));
+    // 收起：面板头部按钮收掉右栏，右缘细条入口回来
+    await tester.tap(find.byTooltip('收起助手栏（Esc）'));
     await tester.pumpAndSettle();
-    expect(find.byType(LevelTree), findsNothing);
-    expect(find.byType(FloatingActionButton), findsOneWidget);
-    expect(find.text('三级导航已收起'), findsNothing, reason: '不再用占位横条');
+    expect(find.text('三级导航'), findsOneWidget);
+    expect(find.byTooltip('展开 Agent 栏'), findsOneWidget);
   }, skip: skip);
 }
 
@@ -213,3 +214,4 @@ String? _locateSqlite3() {
   }
   return null;
 }
+

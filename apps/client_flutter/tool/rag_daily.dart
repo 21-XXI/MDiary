@@ -14,6 +14,7 @@ import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
 import 'package:mdiary/rag/daily_job.dart';
 import 'package:mdiary/rag/embedder.dart';
+import 'package:mdiary/rag/llama_client.dart';
 import 'package:mdiary/rag/rag_service.dart';
 import 'package:mdiary/rag/summarizer.dart';
 import 'package:path/path.dart' as p;
@@ -65,10 +66,10 @@ Future<int> _run(List<String> args) async {
 
   final summarizer = options.fake
       ? FakeSummarizer()
-      : OllamaSummarizer(baseUrl: options.baseUrl, model: options.model);
+      : LlamaSummarizer(model: options.model);
   final embedder = options.fake
       ? HashingEmbedder()
-      : OllamaEmbedder(baseUrl: options.baseUrl, model: options.embedModel);
+      : LlamaEmbedder(model: options.embedModel);
 
   final ragService = RagService.open(
     libraryRoot: libraryRoot,
@@ -82,8 +83,9 @@ Future<int> _run(List<String> args) async {
   try {
     if (!await summarizer.isAvailable()) {
       stderr.writeln(
-        '连不上 ${options.baseUrl} 或没有模型 ${summarizer.modelId}。'
-        '先 `ollama pull ${options.model}`，或加 --fake 自检。',
+        '内置引擎不可用（模型 ${summarizer.modelId}）。'
+        '确认 llama/bin 后端与 llama/models 模型就位'
+        '（引擎目录可用环境变量 MDIARY_LLAMA_HOME 指定），或加 --fake 自检。',
       );
       return 2;
     }
@@ -159,9 +161,8 @@ const String _usage = '''
   --force              今天跑过也强制再跑一遍
   --skip-index         跳过索引，只补摘要
   --fake               用假模型，不联网（自检）
-  --model <name>       摘要模型，默认 qwen3:8b
-  --embed-model <name> 向量模型，默认 bge-m3
-  --base-url <url>     Ollama 地址，默认 http://127.0.0.1:11434
+  --model <name>       摘要模型，默认 qwen3-8b（内置引擎）
+  --embed-model <name> 向量模型，默认 bge-m3（内置引擎）
   --json               以 JSON 输出
   --verbose            输出索引与 job 详情
 ''';
@@ -174,9 +175,8 @@ class _Options {
     this.fake = false,
     this.json = false,
     this.verbose = false,
-    this.model = 'qwen3:8b',
+    this.model = 'qwen3-8b',
     this.embedModel = 'bge-m3',
-    this.baseUrl = 'http://127.0.0.1:11434',
   });
 
   final String? root;
@@ -187,7 +187,6 @@ class _Options {
   final bool verbose;
   final String model;
   final String embedModel;
-  final String baseUrl;
 
   static _Options parse(List<String> args) {
     String? root;
@@ -196,9 +195,8 @@ class _Options {
     var fake = false;
     var json = false;
     var verbose = false;
-    var model = 'qwen3:8b';
+    var model = 'qwen3-8b';
     var embedModel = 'bge-m3';
-    var baseUrl = 'http://127.0.0.1:11434';
 
     for (var i = 0; i < args.length; i++) {
       final arg = args[i];
@@ -214,8 +212,6 @@ class _Options {
           model = next();
         case '--embed-model':
           embedModel = next();
-        case '--base-url':
-          baseUrl = next();
         case '--force':
           force = true;
         case '--skip-index':
@@ -242,7 +238,6 @@ class _Options {
       verbose: verbose,
       model: model,
       embedModel: embedModel,
-      baseUrl: baseUrl,
     );
   }
 }

@@ -71,14 +71,14 @@ void main() {
 
   test('LocalSkillDistiller：去围栏 / 空内容报错', () async {
     final distiller = LocalSkillDistiller(
-      modelId: 'ollama:test',
+      modelId: 'llama:test',
       complete: (prompt) async => '```\n# Skill\n内容\n```',
     );
     final skill = await distiller.distill(soul: 's', digest: 'd');
     expect(skill, '# Skill\n内容');
 
     final empty = LocalSkillDistiller(
-      modelId: 'ollama:test',
+      modelId: 'llama:test',
       complete: (prompt) async => '  ',
     );
     await expectLater(

@@ -136,30 +136,24 @@ void main() {
       expect(state.memoryUsesSkill, isFalse);
     });
 
-    test('纯对话：不受「读取 skill」权限限制，回答照常落库', () async {
+    test('纯对话：不受「读取人设」权限限制，回答照常落库', () async {
       state.setMemorySkill(AppState.memoryPlain);
       expect(state.memorySkillName, '纯对话（不用 skill）');
       expect(state.memoryUsesSkill, isFalse);
-      state.setAgentConfig(
-        state.agentConfig.copyWith(allowReadSkill: false),
-      );
+      state.setAgentConfig(state.agentConfig.copyWith(allowReadSkill: false));
       final reply = await state.askMemory('帮我想个标题');
       expect(reply.text, '我记得那次旅行。');
       expect(state.loadMemoryChat(), hasLength(2));
     });
 
     test('skill 角色：权限关闭时仍然拒绝', () async {
-      final skillDir = Directory(
-        p.join(sandbox.path, 'db', 'skill', 's1'),
-      )..createSync(recursive: true);
-      File(p.join(skillDir.path, 'SKILL.md')).writeAsStringSync(
-        '---\nname: 我的skill\n---\n\n# Skill: 我\n\n喜欢旅行。',
-      );
+      final skillDir = Directory(p.join(sandbox.path, 'db', 'skill', 's1'))
+        ..createSync(recursive: true);
+      File(p.join(skillDir.path, 'SKILL.md'))
+          .writeAsStringSync('---\nname: 我的skill\n---\n\n# Skill: 我\n\n喜欢旅行。');
       state.setMemorySkill('我的skill');
       expect(state.memoryUsesSkill, isTrue);
-      state.setAgentConfig(
-        state.agentConfig.copyWith(allowReadSkill: false),
-      );
+      state.setAgentConfig(state.agentConfig.copyWith(allowReadSkill: false));
       await expectLater(
         state.streamMemory('我去过哪？').drain<void>(),
         throwsA(isA<StateError>()),
@@ -218,19 +212,14 @@ void main() {
     });
 
     test('生成 skill 后可对话，消息按库持久化', () async {
-      final skillDir = Directory(
-        p.join(sandbox.path, 'db', 'skill', 's1'),
-      )..createSync(recursive: true);
-      File(p.join(skillDir.path, 'SKILL.md')).writeAsStringSync(
-        '---\nname: 我的skill\n---\n\n# Skill: 我\n\n喜欢旅行。',
-      );
+      final skillDir = Directory(p.join(sandbox.path, 'db', 'skill', 's1'))
+        ..createSync(recursive: true);
+      File(p.join(skillDir.path, 'SKILL.md'))
+          .writeAsStringSync('---\nname: 我的skill\n---\n\n# Skill: 我\n\n喜欢旅行。');
       final reply = await state.askMemory('我去过哪？');
       expect(reply.text, '我记得那次旅行。');
       final messages = state.loadMemoryChat();
-      expect(messages.map((m) => m.text), <String>[
-        '我去过哪？',
-        '我记得那次旅行。',
-      ]);
+      expect(messages.map((m) => m.text), <String>['我去过哪？', '我记得那次旅行。']);
       state.clearMemoryChat();
       expect(state.loadMemoryChat(), isEmpty);
     });

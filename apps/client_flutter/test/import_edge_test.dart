@@ -161,7 +161,7 @@ void main() {
         .map((f) => File(f).uri.pathSegments.last)
         .toList();
     expect(names.where((n) => n == '2026-11-02-同名.md').length, 1);
-    expect(names.any((n) => n.contains('(2)')), isTrue);
+    expect(names.any((n) => n == '2026-11-02-同名-2.md'), isTrue);
   }, skip: skip);
 
   test('同一目录重复导入：全部按重复跳过', () async {

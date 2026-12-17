@@ -27,6 +27,8 @@ List<MdHeading> mdHeadingsOf(List<MdSegment> segments) {
   for (var i = 0; i < segments.length; i++) {
     final segment = segments[i];
     if (segment.kind != MdSegmentKind.heading) continue;
+    // 空标题（刚打 `# ` 还没写内容）占一块但不上大纲，免得 TOC 出现空行。
+    if ((segment.headingText ?? '').trim().isEmpty) continue;
     final base = segment.headingSlug ?? 'section';
     // 同名标题按 GitHub 规则加序号后缀，保证锚点唯一
     final count = seen.update(base, (value) => value + 1, ifAbsent: () => 0);

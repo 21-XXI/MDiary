@@ -124,7 +124,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 900));
     if (find.text('学习笔记.md').evaluate().isEmpty) {
-      await tester.tap(find.text('预览'));
+      await tester.tap(find.text('渲染'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
     }
@@ -202,3 +202,4 @@ String? _locateSqlite3() {
   }
   return null;
 }
+

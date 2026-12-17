@@ -122,6 +122,8 @@ void main() {
 
     await tester.tap(find.byType(ActionChip).first);
     await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '打开原文'));
+    await tester.pumpAndSettle();
     expect(find.byType(RagPage), findsNothing, reason: '应回到主界面');
     expect(state.selected?.title, '杭州');
   }, skip: skip);
@@ -143,21 +145,24 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('根据记录'), findsWidgets);
-    expect(find.textContaining('[2026-11-01-杭州]'), findsWidgets);
-    expect(find.textContaining('本地 '), findsWidgets, reason: '应标注模型来源');
+    // 回答按 md 渲染，溯源标签变成可点链接，显示为不带方括号的标签文字。
+    expect(find.textContaining('2026-11-01-杭州'), findsWidgets);
+    expect(
+      find.textContaining('fake:fake-answer'),
+      findsWidgets,
+      reason: '应标注实际回答模型（统一运行时选出的 answerer）',
+    );
     expect(find.textContaining('索引：'), findsWidgets, reason: '应显示索引状态');
     expect(find.byType(ActionChip), findsWidgets, reason: '回答下应有来源');
 
     await tester.enterText(find.byKey(const Key('rag-chat-input')), '那天气呢？');
     await tester.tap(find.byKey(const Key('rag-send')));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('（继续）'),
-      findsWidgets,
-      reason: '有上文时应带上下文回答',
-    );
+    expect(find.textContaining('（继续）'), findsWidgets, reason: '有上文时应带上下文回答');
 
     await tester.tap(find.widgetWithText(TextButton, '新对话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '清空并新建'));
     await tester.pumpAndSettle();
     expect(find.textContaining('根据记录'), findsNothing, reason: '新对话应清空消息');
     expect(find.byType(ActionChip), findsNothing);
@@ -176,9 +181,10 @@ void main() {
     await tester.tap(find.byTooltip('展开 Agent 栏'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('蒸馏'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('命令/技能'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('蒸馏人设'));
+    await tester.pumpAndSettle();
 
     expect(find.text('启用蒸馏'), findsOneWidget);
     await tester.tap(find.text('启用蒸馏'));
@@ -191,7 +197,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '确认保存'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('已保存新 skill'), findsOneWidget);
+    expect(find.textContaining('已保存并切换为当前角色'), findsOneWidget);
   }, skip: skip);
 
   testWidgets('日报页：补全后能看到日报并渲染内容', (tester) async {

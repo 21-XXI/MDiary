@@ -1,8 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
-
-import 'prompt_budget.dart';
-import 'resilience.dart';
 
 /// 小模型给出的日记摘要与标签建议。
 class EntrySummary {
@@ -49,7 +45,7 @@ class SoulSections {
   final String recent;
 }
 
-/// 摘要 / 日报生成器：默认本地 Ollama；测试用 [FakeSummarizer]。
+/// 摘要 / 日报生成器：内置引擎或云端；测试用 [FakeSummarizer]。
 abstract class Summarizer {
   String get modelId;
 
@@ -82,110 +78,10 @@ class SummarizerUnavailable implements Exception {
   String toString() => message;
 }
 
-/// 本地 Ollama 的对话接口（`/api/chat`）。
-class OllamaSummarizer implements Summarizer {
-  OllamaSummarizer({
-    this.baseUrl = 'http://127.0.0.1:11434',
-    this.model = 'qwen3:8b',
-    this.timeout = const Duration(minutes: 3),
-    this.maxBodyChars = 20000,
-    this.numCtx = 0,
-    this.maxTokens = 0,
-    this.fallbackModel,
-  });
-  final String baseUrl;
-  final String model;
-  final Duration timeout;
-  final int maxBodyChars;
-  final int numCtx;
-
-  /// 0 = 不限制（`num_predict` 不传）；来自 profile.max_tokens。
-  final int maxTokens;
-
-  /// 主模型瞬时失败重试耗尽后的备用模型（同地址本地模型）。
-  final String? fallbackModel;
-
-  /// 0 = 自动 8192：soul/长日报提示词不再被默认 4096 截断。
-  int get effectiveCtx => numCtx > 0 ? numCtx : 8192;
-
-  @override
-  String get modelId => 'ollama:$model';
-
-  @override
-  Future<bool> isAvailable() async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-    try {
-      final request = await client.getUrl(Uri.parse('$baseUrl/api/tags'));
-      final response = await request.close();
-      final body = await response.transform(utf8.decoder).join();
-      if (response.statusCode != 200) return false;
-      final decoded = jsonDecode(body);
-      final models = decoded is Map ? decoded['models'] : null;
-      if (models is! List) return true;
-      return models.any((item) {
-        final name = item is Map ? '${item['name'] ?? ''}' : '';
-        return name == model || name.startsWith('$model:');
-      });
-    } on Object {
-      return false;
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  @override
-  Future<EntrySummary> summarize({
-    required String title,
-    required DateTime date,
-    required String body,
-    required List<String> tags,
-  }) async {
-    final prompt = buildPrompt(
-      title: title,
-      date: date,
-      body: body,
-      tags: tags,
-      maxBodyChars: maxBodyChars,
-    );
-    final content = await _chat(prompt, jsonFormat: true, temperature: 0.2);
-    return parseSummary(content);
-  }
-
-  @override
-  Future<String> generateReport({
-    required DateTime date,
-    required List<ReportInput> items,
-    required List<String> attachments,
-  }) async {
-    final prompt = buildReportPrompt(
-      date: date,
-      items: items,
-      attachments: attachments,
-    );
-    final content = await _chat(prompt, jsonFormat: false, temperature: 0.3);
-    final text = stripFence(content);
-    if (text.isEmpty) throw SummarizerUnavailable('模型返回了空日报');
-    return text;
-  }
-
-  @override
-  Future<SoulSections> generateSoul({required String digest}) async {
-    final prompt = buildSoulPrompt(digest);
-    final content = await _chat(prompt, jsonFormat: true, temperature: 0.4);
-    final decoded = parseJsonObject(content);
-    String pick(String key) {
-      final value = '${decoded[key] ?? ''}'.trim();
-      return value.isEmpty ? '（模型没有给出）' : value;
-    }
-
-    return SoulSections(
-      person: pick('person'),
-      themes: pick('themes'),
-      peoplePlaces: pick('people_places'),
-      style: pick('style'),
-      recent: pick('recent'),
-    );
-  }
+/// 摘要 / 日报 / soul 的提示词构建与响应解析。
+/// 各传输实现（内置引擎 [LlamaSummarizer]、云端 [CloudSummarizer]）共用。
+class SummaryPrompts {
+  SummaryPrompts._();
 
   static String buildSoulPrompt(String digest) =>
       '你是一个日记库的「灵魂档案」整理器。下面是一个人的日记统计与摘要样本，'
@@ -218,90 +114,6 @@ class OllamaSummarizer implements Summarizer {
       }
     }
     throw SummarizerUnavailable('模型没有返回合法 JSON：${_short(text)}');
-  }
-
-  Future<String> _chat(
-    String prompt, {
-    required bool jsonFormat,
-    required double temperature,
-  }) async {
-    final budgeted = budgetPrompt(prompt, effectiveCtx - 500);
-    try {
-      return await withAiRetry(
-        () => _chatOnce(
-          budgeted,
-          jsonFormat: jsonFormat,
-          temperature: temperature,
-          modelName: model,
-        ),
-      );
-    } on Object catch (error) {
-      final fallback = fallbackModel;
-      if (fallback == null ||
-          fallback == model ||
-          !isTransientAiError(error)) {
-        rethrow;
-      }
-      return _chatOnce(
-        budgeted,
-        jsonFormat: jsonFormat,
-        temperature: temperature,
-        modelName: fallback,
-      );
-    }
-  }
-
-  Future<String> _chatOnce(
-    String prompt, {
-    required bool jsonFormat,
-    required double temperature,
-    required String modelName,
-  }) async {
-    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
-    try {
-      final request = await client.postUrl(Uri.parse('$baseUrl/api/chat'));
-      request.headers.contentType = ContentType.json;
-      request.write(
-        jsonEncode(<String, Object>{
-          'model': modelName,
-          'stream': false,
-          'think': false,
-          if (jsonFormat) 'format': 'json',
-          'options': <String, Object>{
-            'temperature': temperature,
-            'num_ctx': effectiveCtx,
-            if (maxTokens > 0) 'num_predict': maxTokens,
-          },
-          'messages': <Map<String, String>>[
-            <String, String>{'role': 'user', 'content': prompt},
-          ],
-        }),
-      );
-      final response = await request.close().timeout(timeout);
-      final raw = await response.transform(utf8.decoder).join();
-      if (response.statusCode != 200) {
-        throw SummarizerUnavailable(
-          'Ollama 返回 ${response.statusCode}：${_short(raw)}（模型 $model 是否已拉取？）',
-        );
-      }
-      final decoded = jsonDecode(raw);
-      return decoded is Map
-          ? (decoded['message'] is Map
-                ? '${(decoded['message'] as Map)['content'] ?? ''}'
-                : '')
-          : '';
-    } on SocketException catch (error) {
-      throw SummarizerUnavailable(
-        '连不上本地 Ollama（$baseUrl）：${error.message}。'
-        '先安装 Ollama 并执行 `ollama pull $model`。',
-      );
-    } on HttpException catch (error) {
-      throw SummarizerUnavailable('本地 Ollama 请求失败：${error.message}');
-    } on FormatException {
-      throw SummarizerUnavailable('Ollama 响应不是合法 JSON');
-    } finally {
-      client.close(force: true);
-    }
   }
 
   static String buildPrompt({
@@ -466,7 +278,7 @@ class FakeSummarizer implements Summarizer {
   }) async {
     final buffer = StringBuffer('## 今天写了什么\n\n');
     for (final item in items) {
-      final date = OllamaSummarizer.formatDate(item.date);
+      final date = SummaryPrompts.formatDate(item.date);
       final title = item.title.trim().isEmpty ? '无标题' : item.title.trim();
       final text = item.summary.isEmpty ? '（无摘要）' : item.summary;
       buffer.writeln('- [$date-$title] $text');

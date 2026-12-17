@@ -76,7 +76,8 @@ class AttachmentRepository {
   }
 
   /// 每个条目的附件数（列表页角标一次查完，避免按行 N 次查询）。
-  Map<String, int> countsByEntry() {    final rows = _raw.select(
+  Map<String, int> countsByEntry() {
+    final rows = _raw.select(
       'SELECT entry_id, COUNT(*) AS c FROM attachments GROUP BY entry_id',
     );
     return <String, int>{
@@ -214,6 +215,26 @@ class AttachmentRepository {
       'UPDATE attachments SET sha256 = ?, size_bytes = ?, mime = ?, filename = ? WHERE id = ?',
       <Object?>[sha256, sizeBytes, mime, filename, id],
     );
+  }
+
+  /// 只改显示文件名，不动字节指针（子笔记改名用）。
+  void renameFilename({required String id, required String filename}) {
+    _raw.execute('UPDATE attachments SET filename = ? WHERE id = ?', <Object?>[
+      filename,
+      id,
+    ]);
+  }
+
+  /// 设置附件组（标签）：去空白、去重、逗号拼接；空列表清空分组。
+  void setTags({required String id, required List<String> tags}) {
+    final clean = <String>{
+      for (final tag in tags)
+        if (tag.trim().isNotEmpty) tag.trim(),
+    }.toList();
+    _raw.execute('UPDATE attachments SET tags = ? WHERE id = ?', <Object?>[
+      clean.join(','),
+      id,
+    ]);
   }
 
   /// 读回附件字节；库里没有返回 null。

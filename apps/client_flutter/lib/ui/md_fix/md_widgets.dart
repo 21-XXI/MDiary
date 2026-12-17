@@ -1,7 +1,10 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
+
+import 'md_image_size.dart';
 
 /// 片段级渲染组件：公式、Mermaid、Callout、嵌入、附件提示、错误卡片、图片。
 ///
@@ -58,7 +61,8 @@ class MathBlockView extends StatelessWidget {
           tex,
           mathStyle: MathStyle.display,
           textStyle: theme.textTheme.bodyLarge ?? const TextStyle(),
-          onErrorFallback: (error) => MathErrorChip(tex: tex, message: error.message),
+          onErrorFallback: (error) =>
+              MathErrorChip(tex: tex, message: error.message),
         ),
       ),
     );
@@ -110,7 +114,9 @@ class MermaidCard extends StatelessWidget {
               width: double.infinity,
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                color: theme.colorScheme.surfaceContainerHighest.withValues(
+                  alpha: 0.6,
+                ),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: SelectableText(source, style: codeStyle),
@@ -139,19 +145,35 @@ class CalloutStyle {
   static CalloutStyle of(String type) {
     switch (type) {
       case 'note':
-        return const CalloutStyle('提示', Icons.sticky_note_2_outlined, Color(0xFF4C8DFF));
+        return const CalloutStyle(
+          '提示',
+          Icons.sticky_note_2_outlined,
+          Color(0xFF4C8DFF),
+        );
       case 'info':
         return const CalloutStyle('信息', Icons.info_outline, Color(0xFF4C8DFF));
       case 'abstract':
       case 'summary':
       case 'tldr':
-        return const CalloutStyle('摘要', Icons.article_outlined, Color(0xFF00A3B4));
+        return const CalloutStyle(
+          '摘要',
+          Icons.article_outlined,
+          Color(0xFF00A3B4),
+        );
       case 'todo':
-        return const CalloutStyle('待办', Icons.check_circle_outline, Color(0xFF4C8DFF));
+        return const CalloutStyle(
+          '待办',
+          Icons.check_circle_outline,
+          Color(0xFF4C8DFF),
+        );
       case 'tip':
       case 'hint':
       case 'important':
-        return const CalloutStyle('技巧', Icons.lightbulb_outline, Color(0xFF00A37A));
+        return const CalloutStyle(
+          '技巧',
+          Icons.lightbulb_outline,
+          Color(0xFF00A37A),
+        );
       case 'success':
       case 'check':
       case 'done':
@@ -163,27 +185,59 @@ class CalloutStyle {
       case 'warning':
       case 'caution':
       case 'attention':
-        return const CalloutStyle('注意', Icons.warning_amber_rounded, Color(0xFFCC8A00));
+        return const CalloutStyle(
+          '注意',
+          Icons.warning_amber_rounded,
+          Color(0xFFCC8A00),
+        );
       case 'failure':
       case 'fail':
       case 'missing':
         return const CalloutStyle('失败', Icons.close, Color(0xFFD9534F));
       case 'danger':
       case 'error':
-        return const CalloutStyle('危险', Icons.dangerous_outlined, Color(0xFFD9534F));
+        return const CalloutStyle(
+          '危险',
+          Icons.dangerous_outlined,
+          Color(0xFFD9534F),
+        );
       case 'bug':
-        return const CalloutStyle('缺陷', Icons.bug_report_outlined, Color(0xFFD9534F));
+        return const CalloutStyle(
+          '缺陷',
+          Icons.bug_report_outlined,
+          Color(0xFFD9534F),
+        );
       case 'example':
-        return const CalloutStyle('示例', Icons.science_outlined, Color(0xFF8E6BFF));
+        return const CalloutStyle(
+          '示例',
+          Icons.science_outlined,
+          Color(0xFF8E6BFF),
+        );
+      case 'plan':
+        return const CalloutStyle(
+          '计划',
+          Icons.event_note_outlined,
+          Color(0xFF5B6CFF),
+        );
+      case 'review':
+        return const CalloutStyle(
+          '周报',
+          Icons.rate_review_outlined,
+          Color(0xFF8E6BFF),
+        );
       case 'quote':
         return const CalloutStyle('引用', Icons.format_quote, Color(0xFF7A7A7A));
       default:
-        return CalloutStyle(type, Icons.sticky_note_2_outlined, const Color(0xFF4C8DFF));
+        return CalloutStyle(
+          type,
+          Icons.sticky_note_2_outlined,
+          const Color(0xFF4C8DFF),
+        );
     }
   }
 }
 
-/// 提示框：左色条 + 底色 + 图标标题；`-` 类型默认折叠，点标题展开。
+/// 提示框：左色条 + 底色 + 标题；计划类带任务进度、勾选、复制与「顺延未完成」。
 class CalloutCard extends StatefulWidget {
   const CalloutCard({
     super.key,
@@ -191,6 +245,10 @@ class CalloutCard extends StatefulWidget {
     required this.body,
     this.title = '',
     this.folded = false,
+    this.ai = false,
+    this.onCheckbox,
+    this.onRollover,
+    this.onEdit,
     this.bodyBuilder,
   });
 
@@ -199,66 +257,227 @@ class CalloutCard extends StatefulWidget {
   final String body;
   final bool folded;
 
+  /// AI 生成的便签（`[!ai-plan]`），标题栏显示 AI 徽标。
+  final bool ai;
+
+  /// 正文任务序号分配器；由视图按整篇顺序注入。
+  final int Function()? onCheckbox;
+
+  /// 点「顺延未完成」时回传未勾选任务文字；null 不显示该按钮。
+  final void Function(List<String> tasks)? onRollover;
+
+  /// 渲染层编辑：打开这段便签的源码。
+  final VoidCallback? onEdit;
+
   /// 正文渲染器（由视图注入，复用同一套 styleSheet / inlineSyntax）。
-  final Widget Function(String body)? bodyBuilder;
+  final Widget Function(String body, int Function()? onCheckbox)? bodyBuilder;
 
   @override
   State<CalloutCard> createState() => _CalloutCardState();
 }
 
+class CalloutTaskStats {
+  const CalloutTaskStats(this.total, this.done, this.open);
+
+  final int total;
+  final int done;
+  final List<String> open;
+
+  bool get allDone => total > 0 && done == total;
+}
+
+CalloutTaskStats calloutTaskStats(String body) {
+  var total = 0;
+  var done = 0;
+  final open = <String>[];
+  final pattern = RegExp(r'^\s*[-*+]\s+\[([ xX])\]\s*(.*)$', multiLine: true);
+  for (final match in pattern.allMatches(body)) {
+    total++;
+    final text = match.group(2)!.trim();
+    if (match.group(1)!.toLowerCase() == 'x') {
+      done++;
+    } else {
+      open.add(text);
+    }
+  }
+  return CalloutTaskStats(total, done, open);
+}
+
 class _CalloutCardState extends State<CalloutCard> {
   late bool _open = !widget.folded;
+
+  CalloutTaskStats get _stats => calloutTaskStats(widget.body);
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: widget.body.trim()));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('已复制便签正文')));
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final style = CalloutStyle.of(widget.type);
+    final stats = _stats;
+    final color = stats.allDone ? const Color(0xFF12A150) : style.color;
     final heading = widget.title.trim().isEmpty
         ? style.label
         : widget.title.trim();
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 8),
       decoration: BoxDecoration(
-        color: style.color.withValues(alpha: 0.10),
+        color: color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(8),
-        border: Border(left: BorderSide(color: style.color, width: 3)),
+        border: Border(left: BorderSide(color: color, width: 3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           InkWell(
-            onTap: widget.folded ? () => setState(() => _open = !_open) : null,
+            onTap: () => setState(() => _open = !_open),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-              child: Row(
-                children: <Widget>[
-                  Icon(style.icon, size: 16, color: style.color),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      heading,
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: style.color,
-                        fontWeight: FontWeight.w700,
+              padding: const EdgeInsets.fromLTRB(10, 6, 6, 4),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 420;
+                  return Row(
+                    children: <Widget>[
+                      Icon(
+                        stats.allDone ? Icons.task_alt : style.icon,
+                        size: 16,
+                        color: color,
                       ),
-                    ),
-                  ),
-                  if (widget.folded)
-                    Icon(
-                      _open ? Icons.expand_less : Icons.expand_more,
-                      size: 16,
-                      color: style.color,
-                    ),
-                ],
+                      const SizedBox(width: 6),
+                      if (widget.ai) ...<Widget>[
+                        _AiBadge(color: color),
+                        const SizedBox(width: 5),
+                      ],
+                      Expanded(
+                        child: Text(
+                          heading,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: color,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (stats.total > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            stats.allDone
+                                ? '已完成'
+                                : '${stats.done}/${stats.total}',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: color,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      if (!compact) ...<Widget>[
+                        if (stats.total > 0)
+                          _TinyIconButton(
+                            tooltip: '复制正文',
+                            icon: Icons.copy_all_outlined,
+                            color: color,
+                            onPressed: _copy,
+                          ),
+                        if (widget.onEdit != null)
+                          _TinyIconButton(
+                            tooltip: '编辑便签源码',
+                            icon: Icons.edit_outlined,
+                            color: color,
+                            onPressed: widget.onEdit!,
+                          ),
+                        if (stats.open.isNotEmpty && widget.onRollover != null)
+                          _TinyIconButton(
+                            tooltip: '顺延未完成',
+                            icon: Icons.redo,
+                            color: color,
+                            onPressed: () => widget.onRollover!(stats.open),
+                          ),
+                      ],
+                      if (compact)
+                        PopupMenuButton<String>(
+                          tooltip: '更多',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 30,
+                            height: 30,
+                          ),
+                          icon: Icon(Icons.more_horiz, size: 17, color: color),
+                          onSelected: (value) {
+                            switch (value) {
+                              case 'copy':
+                                _copy();
+                              case 'edit':
+                                widget.onEdit?.call();
+                              case 'rollover':
+                                widget.onRollover?.call(stats.open);
+                            }
+                          },
+                          itemBuilder: (menuContext) =>
+                              <PopupMenuEntry<String>>[
+                                if (stats.total > 0)
+                                  const PopupMenuItem<String>(
+                                    value: 'copy',
+                                    child: Text('复制正文'),
+                                  ),
+                                if (widget.onEdit != null)
+                                  const PopupMenuItem<String>(
+                                    value: 'edit',
+                                    child: Text('编辑便签源码'),
+                                  ),
+                                if (stats.open.isNotEmpty &&
+                                    widget.onRollover != null)
+                                  PopupMenuItem<String>(
+                                    value: 'rollover',
+                                    child: Text('顺延未完成（${stats.open.length}）'),
+                                  ),
+                              ],
+                        ),
+                      _TinyIconButton(
+                        tooltip: _open ? '折叠' : '展开',
+                        icon: _open ? Icons.expand_less : Icons.expand_more,
+                        color: color,
+                        onPressed: () => setState(() => _open = !_open),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ),
+          if (stats.total > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(2),
+                child: LinearProgressIndicator(
+                  value: stats.total == 0 ? 0 : stats.done / stats.total,
+                  minHeight: 3,
+                  backgroundColor: color.withValues(alpha: 0.12),
+                  valueColor: AlwaysStoppedAnimation<Color>(color),
+                ),
+              ),
+            ),
           if (_open && widget.body.trim().isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
               child: MarkdownBodyProxy(
                 body: widget.body,
                 builder: widget.bodyBuilder,
+                onCheckbox: widget.onCheckbox,
               ),
             ),
         ],
@@ -267,12 +486,78 @@ class _CalloutCardState extends State<CalloutCard> {
   }
 }
 
+class _AiBadge extends StatelessWidget {
+  const _AiBadge({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(Icons.auto_awesome, size: 9, color: color),
+          const SizedBox(width: 2),
+          Text(
+            'AI',
+            style: TextStyle(
+              fontSize: 9,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TinyIconButton extends StatelessWidget {
+  const _TinyIconButton({
+    required this.tooltip,
+    required this.icon,
+    required this.color,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      icon: Icon(icon, size: 15),
+      color: color,
+      visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+      padding: EdgeInsets.zero,
+      onPressed: onPressed,
+    );
+  }
+}
+
 /// Callout 正文的渲染入口：由 MarkdownViewPlus 注入，避免组件层反向依赖视图。
 class MarkdownBodyProxy extends StatelessWidget {
-  const MarkdownBodyProxy({super.key, required this.body, this.builder});
+  const MarkdownBodyProxy({
+    super.key,
+    required this.body,
+    this.builder,
+    this.onCheckbox,
+  });
 
   final String body;
-  final Widget Function(String body)? builder;
+  final Widget Function(String body, int Function()? onCheckbox)? builder;
+  final int Function()? onCheckbox;
 
   @override
   Widget build(BuildContext context) {
@@ -280,7 +565,7 @@ class MarkdownBodyProxy extends StatelessWidget {
     if (build == null) {
       return Text(body, style: Theme.of(context).textTheme.bodyMedium);
     }
-    return build(body);
+    return build(body, onCheckbox);
   }
 }
 
@@ -321,7 +606,9 @@ class EmbedCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   '嵌入 · $slug',
-                  style: theme.textTheme.labelMedium?.copyWith(color: scheme.primary),
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.primary,
+                  ),
                 ),
               ),
               IconButton(
@@ -371,7 +658,9 @@ class ModuleErrorCard extends StatelessWidget {
               Expanded(
                 child: Text(
                   title,
-                  style: theme.textTheme.labelMedium?.copyWith(color: scheme.error),
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.error,
+                  ),
                 ),
               ),
             ],
@@ -379,7 +668,9 @@ class ModuleErrorCard extends StatelessWidget {
           const SizedBox(height: 6),
           SelectableText(
             raw,
-            style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'Cascadia Mono'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontFamily: 'Cascadia Mono',
+            ),
           ),
         ],
       ),
@@ -405,7 +696,9 @@ class AttachmentChip extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final color = missing ? scheme.error : scheme.tertiary;
-    final background = missing ? scheme.errorContainer : scheme.tertiaryContainer;
+    final background = missing
+        ? scheme.errorContainer
+        : scheme.tertiaryContainer;
     return Material(
       color: background.withValues(alpha: 0.35),
       borderRadius: BorderRadius.circular(6),
@@ -417,7 +710,11 @@ class AttachmentChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(missing ? Icons.link_off : Icons.attach_file, size: 14, color: color),
+              Icon(
+                missing ? Icons.link_off : Icons.attach_file,
+                size: 14,
+                color: color,
+              ),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
@@ -542,13 +839,22 @@ Widget mdImageWidget(
       onTap: onOpen == null ? null : () => onOpen(uri),
     );
   }
+  // 非图片附件（PDF/文档等）被 `![]()` 嵌入时按文件卡片显示：
+  // 文件在库里，只是不能当图片解码，不再误报「附件缺失」。
+  if (!isImageRef(uri)) {
+    return AttachmentChip(
+      label: name,
+      missing: false,
+      onTap: onOpen == null ? null : () => onOpen(uri),
+    );
+  }
   final image = Image.file(
     File(path),
     fit: BoxFit.contain,
     cacheWidth: 1600,
     errorBuilder: (context, error, stack) => AttachmentChip(
-      label: '附件缺失：$name',
-      missing: true,
+      label: '无法预览：$name',
+      missing: false,
       onTap: onOpen == null ? null : () => onOpen(uri),
     ),
   );
@@ -585,11 +891,7 @@ Future<void> showMdLightbox(BuildContext context, Widget image) {
       child: Stack(
         children: <Widget>[
           Center(
-            child: InteractiveViewer(
-              minScale: 0.8,
-              maxScale: 5,
-              child: image,
-            ),
+            child: InteractiveViewer(minScale: 0.8, maxScale: 5, child: image),
           ),
           Positioned(
             right: 12,

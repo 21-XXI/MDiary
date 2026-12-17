@@ -164,7 +164,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 900));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('预览'));
+    await tester.tap(find.text('渲染'));
     await tester.pumpAndSettle();
 
     expect(find.byType(MarkdownViewPlus), findsOneWidget);
@@ -214,7 +214,7 @@ void main() {
     expect(state.entries.length, 1);
   }, skip: skipWidgetTests);
 
-  testWidgets('空草稿在切换条目时被清理', (tester) async {
+  testWidgets('空主笔记在切换条目时不再被清理（导览允许全空）', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(find.byKey(const Key('editor-body')), '有内容的日记');
@@ -222,7 +222,7 @@ void main() {
     await tester.pumpAndSettle();
     final firstId = state.selected!.id;
 
-    // 新建按钮现在遵循「一天一个主文件」：这里直接调 API 造第二篇空草稿
+    // 主笔记一天一篇、可以为空：不再有"空草稿自动 purge"。
     await tester.runAsync(() async {
       await state.createEntry();
       await state.refresh();
@@ -230,10 +230,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(state.entryRepo.count(), 2);
 
-    // 新建的空草稿没有输入，切回第一篇后应被物理删除
+    // 左栏常驻三级导航：先搜索调出结果列表，再点选切篇。
+    await tester.enterText(
+      find.widgetWithText(TextField, '搜索标题、正文或标签（Ctrl+F）'),
+      '有内容',
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     await tester.tap(find.textContaining('有内容的日记').first);
     await tester.pumpAndSettle();
-    expect(state.entryRepo.count(), 1);
+    expect(state.entryRepo.count(), 2, reason: '空主笔记要留着，它是当天导览');
     expect(state.entryRepo.findById(firstId), isNotNull);
   }, skip: skipWidgetTests);
 
@@ -281,11 +287,11 @@ void main() {
     final saved = state.entryRepo.findById(state.selected!.id)!;
     expect(saved.bodyMd.length, longBody.length);
 
-    await tester.tap(find.text('预览'));
+    await tester.tap(find.text('渲染'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull, reason: '长文预览不应抛异常');
 
-    await tester.tap(find.text('编辑'));
+    await tester.tap(find.text('源码'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }, skip: skipWidgetTests);
@@ -389,7 +395,7 @@ void main() {
     await tester.pumpAndSettle();
   }, skip: skipWidgetTests);
 
-  testWidgets('1000 篇时列表惰性构建（首屏只建可见项）', (tester) async {
+  testWidgets('1000 篇时搜索结果列表惰性构建（首屏只建可见项）', (tester) async {
     db.raw.execute('BEGIN');
     for (var i = 0; i < 1000; i++) {
       state.entryRepo.create(
@@ -405,6 +411,14 @@ void main() {
     final watch = Stopwatch()..start();
     await pumpApp(tester);
     watch.stop();
+
+    // 左栏常驻三级导航；搜索时才显示结果列表（'篇' 命中全部 1000 条）。
+    await tester.enterText(
+      find.widgetWithText(TextField, '搜索标题、正文或标签（Ctrl+F）'),
+      '篇',
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
 
     final tiles = find.byType(EntryListTile).evaluate().length;
     debugPrint(
@@ -645,6 +659,20 @@ void main() {
       expect(tester.takeException(), isNull, reason: '切到「$label」时异常');
     }
   }, skip: skipWidgetTests);
+
+  testWidgets('外部文字插入编辑器光标处', (tester) async {
+    await pumpApp(tester);
+    await createEntry(tester);
+    final body = find.byType(EditableText).last;
+    await tester.enterText(body, '开头结尾');
+    await tester.pumpAndSettle();
+
+    await state.insertIntoEditor('X');
+    await tester.pumpAndSettle();
+
+    final widget = tester.widget<EditableText>(find.byType(EditableText).last);
+    expect(widget.controller.text, '开头结尾X');
+  }, skip: skipWidgetTests);
 }
 
 // 1x1 透明 PNG：足够走通「图片附件」的完整链路
@@ -672,3 +700,4 @@ String? _locateSqlite3() {
   }
   return null;
 }
+

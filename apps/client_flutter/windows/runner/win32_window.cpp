@@ -18,6 +18,11 @@ namespace {
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 
+// Tray icon callback message and menu command ids.
+constexpr UINT kTrayCallbackMessage = WM_APP + 1;
+constexpr UINT kTrayMenuShow = 1;
+constexpr UINT kTrayMenuExit = 2;
+
 /// Registry key for app theme preference.
 ///
 /// A value of 0 indicates apps should use dark mode. A non-zero or missing
@@ -146,7 +151,12 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
-  return OnCreate();
+  if (!OnCreate()) {
+    return false;
+  }
+  taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+  AddTrayIcon();
+  return true;
 }
 
 bool Win32Window::Show() {
@@ -178,8 +188,39 @@ Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
+  // Explorer restarted: re-add the tray icon.
+  if (taskbar_created_message_ != 0 && message == taskbar_created_message_) {
+    if (tray_added_) {
+      Shell_NotifyIconW(NIM_ADD, &tray_icon_);
+    }
+    return 0;
+  }
+
   switch (message) {
+    case WM_CLOSE:
+      // Close = hide to tray; the process keeps running (autosave continues).
+      // Real exit comes from the tray menu, which sets force_exit_ and
+      // re-posts WM_CLOSE so the normal destroy/flush path runs.
+      if (!force_exit_) {
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+      }
+      break;
+
+    case kTrayCallbackMessage:
+      switch (LOWORD(lparam)) {
+        case WM_LBUTTONUP:
+          RestoreFromTray();
+          return 0;
+        case WM_RBUTTONUP:
+        case WM_CONTEXTMENU:
+          ShowTrayMenu();
+          return 0;
+      }
+      return 0;
+
     case WM_DESTROY:
+      RemoveTrayIcon();
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -222,6 +263,7 @@ Win32Window::MessageHandler(HWND hwnd,
 }
 
 void Win32Window::Destroy() {
+  RemoveTrayIcon();
   OnDestroy();
 
   if (window_handle_) {
@@ -270,6 +312,55 @@ bool Win32Window::OnCreate() {
 
 void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
+}
+
+void Win32Window::AddTrayIcon() {
+  tray_icon_ = {};
+  tray_icon_.cbSize = sizeof(NOTIFYICONDATAW);
+  tray_icon_.hWnd = window_handle_;
+  tray_icon_.uID = 1;
+  tray_icon_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  tray_icon_.uCallbackMessage = kTrayCallbackMessage;
+  tray_icon_.hIcon =
+      LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
+  wcscpy_s(tray_icon_.szTip, L"MDiary — 左键打开，右键菜单");
+  tray_added_ = Shell_NotifyIconW(NIM_ADD, &tray_icon_) == TRUE;
+}
+
+void Win32Window::RemoveTrayIcon() {
+  if (tray_added_) {
+    Shell_NotifyIconW(NIM_DELETE, &tray_icon_);
+    tray_added_ = false;
+  }
+}
+
+void Win32Window::RestoreFromTray() {
+  ShowWindow(window_handle_, IsIconic(window_handle_) ? SW_RESTORE : SW_SHOW);
+  SetForegroundWindow(window_handle_);
+}
+
+void Win32Window::ShowTrayMenu() {
+  HMENU menu = CreatePopupMenu();
+  if (menu == nullptr) {
+    return;
+  }
+  AppendMenuW(menu, MF_STRING, kTrayMenuShow, L"显示 MDiary");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kTrayMenuExit, L"退出 MDiary");
+  POINT pt;
+  GetCursorPos(&pt);
+  // Required so the menu dismisses when clicking elsewhere.
+  SetForegroundWindow(window_handle_);
+  const int cmd = TrackPopupMenu(
+      menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, window_handle_,
+      nullptr);
+  DestroyMenu(menu);
+  if (cmd == kTrayMenuShow) {
+    RestoreFromTray();
+  } else if (cmd == kTrayMenuExit) {
+    force_exit_ = true;
+    PostMessage(window_handle_, WM_CLOSE, 0, 0);
+  }
 }
 
 void Win32Window::UpdateTheme(HWND const window) {

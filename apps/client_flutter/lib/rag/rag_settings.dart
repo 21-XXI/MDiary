@@ -3,13 +3,11 @@ import 'dart:io';
 
 import '../core/app_paths.dart';
 
-/// 本地模型设置（全局，存在 `<数据目录>/settings.json`，不随库切换）。
+/// 全局设置（存在 `<数据目录>/settings.json`，不随库切换）。
+/// 模型配置统一在 `models.json`；这里的 cloud_base_url / cloud_model /
+/// cloud_api_key 仅供旧配置一次性迁移读取，运行时不再使用。
 class RagSettings {
   const RagSettings({
-    this.askModel = defaultAskModel,
-    this.generateModel = defaultGenerateModel,
-    this.embedModel = defaultEmbedModel,
-    this.baseUrl = defaultBaseUrl,
     this.cloudEnabled = false,
     this.cloudBaseUrl = defaultCloudBaseUrl,
     this.cloudModel = defaultCloudModel,
@@ -19,24 +17,8 @@ class RagSettings {
     this.attachmentMaxMb = 500,
   });
 
-  static const String defaultAskModel = 'qwen3:8b';
-  static const String defaultGenerateModel = 'qwen3:8b';
-  static const String defaultEmbedModel = 'bge-m3';
-  static const String defaultBaseUrl = 'http://127.0.0.1:11434';
   static const String defaultCloudBaseUrl = 'https://api.openai.com/v1';
   static const String defaultCloudModel = 'gpt-4o-mini';
-
-  /// 问答（交互）用模型。
-  final String askModel;
-
-  /// 摘要 / 日报 / soul.md（后台生成）用模型。
-  final String generateModel;
-
-  /// 向量模型。
-  final String embedModel;
-
-  /// Ollama 地址。
-  final String baseUrl;
 
   /// 是否允许把内容发送到云端模型（需显式开启）。
   final bool cloudEnabled;
@@ -62,10 +44,6 @@ class RagSettings {
   bool get hasCloudKey => cloudApiKeyCipher.isNotEmpty;
 
   RagSettings copyWith({
-    String? askModel,
-    String? generateModel,
-    String? embedModel,
-    String? baseUrl,
     bool? cloudEnabled,
     String? cloudBaseUrl,
     String? cloudModel,
@@ -74,10 +52,6 @@ class RagSettings {
     bool? skillLocalEnabled,
     int? attachmentMaxMb,
   }) => RagSettings(
-    askModel: askModel ?? this.askModel,
-    generateModel: generateModel ?? this.generateModel,
-    embedModel: embedModel ?? this.embedModel,
-    baseUrl: baseUrl ?? this.baseUrl,
     cloudEnabled: cloudEnabled ?? this.cloudEnabled,
     cloudBaseUrl: cloudBaseUrl ?? this.cloudBaseUrl,
     cloudModel: cloudModel ?? this.cloudModel,
@@ -88,10 +62,6 @@ class RagSettings {
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
-    'ask_model': askModel,
-    'generate_model': generateModel,
-    'embed_model': embedModel,
-    'base_url': baseUrl,
     'cloud_enabled': cloudEnabled,
     'cloud_base_url': cloudBaseUrl,
     'cloud_model': cloudModel,
@@ -102,10 +72,6 @@ class RagSettings {
   };
 
   factory RagSettings.fromJson(Map<String, Object?> json) => RagSettings(
-    askModel: _string(json['ask_model'], defaultAskModel),
-    generateModel: _string(json['generate_model'], defaultGenerateModel),
-    embedModel: _string(json['embed_model'], defaultEmbedModel),
-    baseUrl: _string(json['base_url'], defaultBaseUrl),
     cloudEnabled: json['cloud_enabled'] == true,
     cloudBaseUrl: _string(json['cloud_base_url'], defaultCloudBaseUrl),
     cloudModel: _string(json['cloud_model'], defaultCloudModel),

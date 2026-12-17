@@ -6,17 +6,21 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../agent/app_commands.dart';
+import '../agent/tool_registry.dart';
 import '../data/attachment_repository.dart';
 import '../data/attachment_store.dart';
 import '../data/entry_repository.dart';
 import '../data/meta_repository.dart';
 import '../data/tag_repository.dart';
 import '../rag/agent_config.dart';
+import '../rag/agent_loop.dart';
+import '../rag/agent_run.dart';
 import '../rag/answer.dart';
 import '../rag/chat.dart';
 import '../rag/daily_job.dart';
 import '../rag/diary_segmenter.dart';
 import '../rag/embedder.dart';
+import '../rag/llama_client.dart';
 import '../rag/memory_chat.dart';
 import '../rag/model_registry.dart';
 import '../rag/rag_chat_store.dart';
@@ -53,7 +57,7 @@ class RagController extends ChangeNotifier implements AppCommandHost {
 
   final ModelSettingsController models;
 
-  /// 测试可注入的依赖（默认走本地 Ollama / 云端）。
+  /// 测试可注入的依赖（默认走内置引擎 / 云端）。
   final Embedder? ragEmbedder;
   final SkillDistiller? skillDistillerOverride;
   final Future<String> Function(String prompt)? memoryCompleterOverride;
@@ -99,7 +103,7 @@ class RagController extends ChangeNotifier implements AppCommandHost {
   }
 
   /// 本地 RAG：索引 / 检索 / 日报 / 灵魂档案共用（首次访问时打开）。
-  /// 向量角色（`ModelRole.embed`）配置了本地 profile 时优先用它，否则沿用旧设置。
+  /// 向量角色（`ModelRole.embed`）配置了内置 profile 时优先用它，否则用默认向量模型。
   RagService get rag => _rag ??= RagService.open(
     libraryRoot: _libraryRoot,
     entries: _entries,
@@ -107,12 +111,7 @@ class RagController extends ChangeNotifier implements AppCommandHost {
     tags: _tags,
     store: _store,
     embedder:
-        ragEmbedder ??
-        models.roleEmbedder ??
-        OllamaEmbedder(
-          model: models.ragSettings.embedModel,
-          baseUrl: models.ragSettings.baseUrl,
-        ),
+        ragEmbedder ?? models.roleEmbedder ?? LlamaEmbedder(model: 'bge-m3'),
   );
 
   /// 保存子笔记后防抖重索引**该条目及其附件**，避免连续编辑反复整库扫描。
@@ -184,7 +183,8 @@ class RagController extends ChangeNotifier implements AppCommandHost {
 
   String get memoryChatPath => MemoryChatStore.pathFor(_libraryRoot);
 
-  List<MemoryMessage> loadMemoryChat() => MemoryChatStore(memoryChatPath).load();
+  List<MemoryMessage> loadMemoryChat() =>
+      MemoryChatStore(memoryChatPath).load();
 
   /// 更早对话的滚动摘要（20 条窗口外的部分压缩成要点）。
   ///
@@ -228,7 +228,8 @@ class RagController extends ChangeNotifier implements AppCommandHost {
 
   List<RagChatTurn> loadRagChat() => RagChatStore(ragChatPath).load();
 
-  void appendRagChat(RagChatTurn turn) => RagChatStore(ragChatPath).append(turn);
+  void appendRagChat(RagChatTurn turn) =>
+      RagChatStore(ragChatPath).append(turn);
 
   void clearRagChat() => RagChatStore(ragChatPath).clear();
 
@@ -287,28 +288,34 @@ class RagController extends ChangeNotifier implements AppCommandHost {
   /// 流式记忆对话：逐 chunk yield，结束后整条落库；失败不落半条回答。
   ///
   /// 纯对话（`__plain__`）不需要读 skill，所以不受「读取 skill」权限限制。
-  Stream<String> streamMemory(String question) async* {
+  Stream<String> streamMemory(
+    String question, {
+    List<MemoryMessage>? history,
+  }) async* {
     final usesSkill = memoryUsesSkill;
     if (usesSkill && !_agentConfig.allowReadSkill) {
       throw StateError('Agent 权限关闭：读取 skill');
     }
     final skillMarkdown = usesSkill ? _memorySkillMarkdown() : '';
-    final history = loadMemoryChat();
+    // 面板传入当前会话历史时，不再读全库 chat.jsonl，避免多会话串上下文。
+    final sessionHistory = history ?? loadMemoryChat();
     final prompt = buildMemoryPrompt(
       skill: skillMarkdown,
-      history: history,
+      history: sessionHistory,
       question: question,
-      summary: _loadMemorySummary(),
+      summary: history == null ? _loadMemorySummary() : '',
       plain: !usesSkill,
     );
     final store = MemoryChatStore(memoryChatPath);
-    store.append(
-      MemoryMessage(
-        fromUser: true,
-        text: question,
-        createdAt: DateTime.now(),
-      ),
-    );
+    if (history == null) {
+      store.append(
+        MemoryMessage(
+          fromUser: true,
+          text: question,
+          createdAt: DateTime.now(),
+        ),
+      );
+    }
     final buffer = StringBuffer();
     final stream = memoryCompleterOverride != null
         ? Stream<String>.value(await memoryCompleterOverride!(prompt))
@@ -317,13 +324,15 @@ class RagController extends ChangeNotifier implements AppCommandHost {
       buffer.write(chunk);
       yield chunk;
     }
-    store.append(
-      MemoryMessage(
-        fromUser: false,
-        text: buffer.toString().trim(),
-        createdAt: DateTime.now(),
-      ),
-    );
+    if (history == null) {
+      store.append(
+        MemoryMessage(
+          fromUser: false,
+          text: buffer.toString().trim(),
+          createdAt: DateTime.now(),
+        ),
+      );
+    }
     _logAgent(
       'memory',
       1,
@@ -332,7 +341,7 @@ class RagController extends ChangeNotifier implements AppCommandHost {
           ? '纯对话（不用 skill）'
           : (skillMarkdown.isEmpty ? '普通对话（模型默认预设）' : question),
     );
-    if (loadMemoryChat().length % 10 == 0) {
+    if (history == null && loadMemoryChat().length % 10 == 0) {
       unawaited(_refreshMemorySummary());
     }
     notifyListeners();
@@ -341,6 +350,56 @@ class RagController extends ChangeNotifier implements AppCommandHost {
   void clearMemoryChat() {
     MemoryChatStore(memoryChatPath).clear();
     notifyListeners();
+  }
+
+  /// 普通对话的工具循环：模型按 JSON 协议选工具，执行结果回灌，最后给回答。
+  ///
+  /// 与 `/问` 的区别：这里保留当前角色 skill，且可以调用软件命令与外部技能；
+  /// 有副作用的工具由调用方（面板）弹确认，未确认就抛 E_TOOL_DENIED。
+  Future<String> runToolTurn({
+    required String question,
+    required Future<String> Function(String tool, Map<String, Object?> args)
+    dispatch,
+    Set<String>? allowedTools,
+    AgentCancelToken? cancel,
+    void Function(TraceStep step)? onStep,
+  }) async {
+    final usesSkill = memoryUsesSkill;
+    if (usesSkill && !_agentConfig.allowReadSkill) {
+      throw StateError('Agent 权限关闭：读取 skill');
+    }
+    final skill = usesSkill ? _memorySkillMarkdown().trim() : '';
+    final registry = ToolRegistry.standard();
+    final tools = allowedTools ?? registry.allowedFor(_agentConfig);
+    final watch = Stopwatch()..start();
+    try {
+      final answer = await runAgentLoop(
+        complete: (prompt) => models.completeForRole(
+          ModelRole.memory,
+          skill.isEmpty ? prompt : '$skill\n\n$prompt',
+          maxTokens: 4096,
+        ),
+        dispatch: dispatch,
+        allowedTools: tools,
+        question: question,
+        maxSteps: _agentConfig.maxSteps,
+        extraToolsProtocol: registry.protocolHint(tools),
+        validate: registry.validate,
+        cancel: cancel,
+        budget: AgentBudget(
+          maxSteps: _agentConfig.maxSteps,
+          maxTokens: _agentConfig.maxTokens,
+          maxMs: _agentConfig.maxMs,
+        ),
+        onStep: onStep,
+      );
+      _logAgent('memory-tools', 1, true, '工具对话 ${watch.elapsedMilliseconds}ms');
+      notifyListeners();
+      return answer;
+    } on Object catch (error) {
+      _logAgent('memory-tools', 1, false, '$error');
+      rethrow;
+    }
   }
 
   // ───────────────────────────── 学习计划 ─────────────────────────────
@@ -353,7 +412,8 @@ class RagController extends ChangeNotifier implements AppCommandHost {
     final planner = StudyPlanner(
       complete:
           planCompleterOverride ??
-          ((prompt) => models.completeForRole(ModelRole.plan, prompt)),
+          ((prompt) =>
+              models.completeForRole(ModelRole.plan, prompt, maxTokens: 16000)),
     );
     try {
       final plan = await planner.plan(directory: directory, params: params);
@@ -366,21 +426,95 @@ class RagController extends ChangeNotifier implements AppCommandHost {
     }
   }
 
+  /// 把未完成任务顺延到目标日期：优先并入那天的 `[!ai-plan]` 便签，
+  /// 没有计划便签就新建一条；原条目的勾选由编辑器侧负责标记。
+  Future<DateTime> rolloverPlanTasks({
+    required List<String> tasks,
+    required DateTime fromDate,
+    DateTime? targetDate,
+  }) async {
+    final clean = <String>[
+      for (final task in tasks)
+        if (task.trim().isNotEmpty) task.trim(),
+    ];
+    if (clean.isEmpty) throw const SegmenterException('没有未完成任务');
+    final target = targetDate ?? fromDate.add(const Duration(days: 1));
+    final day = DateTime(target.year, target.month, target.day);
+    final label = _mdDay(fromDate);
+    final lines = <String>[
+      '> [!ai-plan] 顺延 · 来自 $label',
+      for (final task in clean) '> - [ ] $task',
+    ];
+    final existing = _entries.findLatestOn(day);
+    if (existing == null) {
+      _entries.create(
+        deviceId: 'plan',
+        date: day,
+        title: '顺延计划 · ${_mdDay(day)}',
+        body: lines.join('\n'),
+      );
+    } else {
+      final bodyLines = existing.bodyMd.split('\n');
+      var insertAt = -1;
+      for (var i = bodyLines.length - 1; i >= 0; i--) {
+        if (bodyLines[i].trimLeft().startsWith('> [!ai-plan]')) {
+          var end = i + 1;
+          while (end < bodyLines.length &&
+              bodyLines[end].trimLeft().startsWith('>')) {
+            end++;
+          }
+          insertAt = end;
+          break;
+        }
+      }
+      if (insertAt >= 0) {
+        bodyLines.insertAll(insertAt, lines);
+      } else {
+        bodyLines
+          ..add('')
+          ..addAll(lines);
+      }
+      _entries.saveContent(existing.id, body: bodyLines.join('\n'));
+    }
+    notifyListeners();
+    return day;
+  }
+
+  static String _mdDay(DateTime date) =>
+      '${date.year}-${date.month.toString().padLeft(2, '0')}-'
+      '${date.day.toString().padLeft(2, '0')}';
+
   /// 把（勾选/编辑后的）计划天导入**当前库**：条目+标签+附件+notes。
   Future<int> importPlanDays(
     List<SegmentDay> days, {
     required String sourceDirectory,
+    bool asPlanCallout = true,
+    bool mergeSameDate = true,
   }) async {
     var imported = 0;
     for (final day in days) {
-      final entry = _entries.create(
-        deviceId: 'plan',
-        date: day.date,
-        title: day.title,
-        body: day.body,
-      );
-      _tags.setTags(entry.id, day.tags);
-      var body = day.body;
+      final callout = asPlanCallout ? _planCallout(day) : day.body.trim();
+      final existing = mergeSameDate ? _entries.findLatestOn(day.date) : null;
+      final entry =
+          existing ??
+          _entries.create(
+            deviceId: 'plan',
+            date: day.date,
+            title: day.title,
+            body: callout,
+          );
+      if (existing != null) {
+        _entries.saveContent(
+          existing.id,
+          body: '${existing.bodyMd.trimRight()}\n\n$callout',
+        );
+        _tags.addTags(existing.id, day.tags);
+      } else {
+        _tags.setTags(entry.id, day.tags);
+      }
+      var body = existing == null
+          ? callout
+          : '${existing.bodyMd.trimRight()}\n\n$callout';
       for (final name in day.attachments) {
         final source = _findInFolder(sourceDirectory, name);
         if (source == null) continue;
@@ -392,7 +526,11 @@ class RagController extends ChangeNotifier implements AppCommandHost {
           mime: mimeForFilename(name),
           sizeBytes: blob.sizeBytes,
         );
-        body = '${body.trimRight()}\n\n![$name](assets/${blob.sha256}${blob.ext})';
+        // 图片才嵌入；PDF/文档等用链接，避免渲染端按图片解码失败误报缺失。
+        final ref = 'assets/${blob.sha256}${blob.ext}';
+        body = isImageFileName(name)
+            ? '${body.trimRight()}\n\n![$name]($ref)'
+            : '${body.trimRight()}\n\n[$name]($ref)';
       }
       for (final note in day.notes) {
         final blob = await _store.storeBytes(
@@ -409,11 +547,22 @@ class RagController extends ChangeNotifier implements AppCommandHost {
         body =
             '${body.trimRight()}\n- [${note.filename}](assets/${blob.sha256}.md)';
       }
-      if (body != day.body) _entries.saveContent(entry.id, body: body);
+      final base = existing == null ? callout : existing.bodyMd.trimRight();
+      if (body != base) _entries.saveContent(entry.id, body: body);
       imported++;
     }
     notifyListeners();
     return imported;
+  }
+
+  /// 计划正文统一包成 AI 便签：同一天的笔记和计划一眼能分开。
+  static String _planCallout(SegmentDay day) {
+    final quoted = day.body
+        .trim()
+        .split('\n')
+        .map((line) => line.trim().isEmpty ? '>' : '> $line')
+        .join('\n');
+    return '> [!ai-plan] ${day.title}\n$quoted';
   }
 
   static File? _findInFolder(String folder, String name) {
@@ -435,7 +584,11 @@ class RagController extends ChangeNotifier implements AppCommandHost {
     final segmenter = DiarySegmenter(
       complete:
           segmentCompleterOverride ??
-          ((prompt) => models.completeForRole(ModelRole.segment, prompt)),
+          ((prompt) => models.completeForRole(
+            ModelRole.segment,
+            prompt,
+            maxTokens: 8000,
+          )),
     );
     Object? lastError;
     for (var step = 1; step <= _agentConfig.maxSteps; step++) {
@@ -530,20 +683,13 @@ class RagController extends ChangeNotifier implements AppCommandHost {
     if (models.ragSettings.skillLocalEnabled) {
       final profile = models.profileFor(ModelRole.generate);
       final local = (profile != null && !profile.isCloud) ? profile : null;
-      final model = local?.model ?? models.ragSettings.generateModel;
-      final baseUrl = local?.baseUrl ?? models.ragSettings.baseUrl;
+      final model = local?.model ?? 'qwen3-8b';
       return LocalSkillDistiller(
-        modelId: 'ollama:$model',
-        complete: (prompt) => OllamaAnswerer(
-          model: model,
-          baseUrl: baseUrl,
-          completeMaxTokens: 1600,
-        ).complete(prompt),
+        modelId: 'llama:$model',
+        complete: (prompt) => LlamaAnswerer(model: model).complete(prompt),
       );
     }
-    throw SkillUnavailable(
-      '蒸馏默认用云端大模型：开启云端并填 API Key，或打开「允许本地模型蒸馏」',
-    );
+    throw SkillUnavailable('蒸馏默认用云端大模型：开启云端并填 API Key，或打开「允许本地模型蒸馏」');
   }
 
   List<SkillEntry> listSkills() =>
@@ -611,11 +757,20 @@ class RagController extends ChangeNotifier implements AppCommandHost {
 
   String? ragReportMarkdown(DateTime date) => reportJob.markdownOf(date);
 
-  Future<DailyReportRun> backfillReports({bool force = false}) =>
-      reportJob.backfill(force: force);
+  Future<DailyReportRun> backfillReports({
+    bool force = false,
+    void Function(int done, int total, DateTime day)? onProgress,
+    bool Function()? shouldCancel,
+  }) => reportJob.backfill(
+    force: force,
+    onProgress: onProgress,
+    shouldCancel: shouldCancel,
+  );
 
-  Future<DailyReportResult> generateReport(DateTime date, {bool force = false}) =>
-      reportJob.generate(date, force: force);
+  Future<DailyReportResult> generateReport(
+    DateTime date, {
+    bool force = false,
+  }) => reportJob.generate(date, force: force);
 
   String? soulMarkdown() => soulJob.read();
 

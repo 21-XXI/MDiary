@@ -23,13 +23,15 @@ void main() {
     expect(plan.warnings, isEmpty);
   });
 
-  test('缺少日期/正文的天被跳过并记警告', () {
+  test('缺日期的天保留待指定，空正文跳过', () {
     const raw = '{"days":[{"date":"2026-11-06","body":""},'
         '{"date":"11/06","body":"x"},'
         '{"date":"2026-11-08","body":"ok"}]}';
     final plan = DiarySegmenter.parsePlan(raw);
-    expect(plan.days, hasLength(1));
-    expect(plan.warnings, hasLength(2));
+    expect(plan.days, hasLength(2));
+    expect(plan.days.where((day) => day.date.year == 1970), hasLength(1));
+    expect(plan.days.where((day) => day.date.year == 1970).single.body, 'x');
+    expect(plan.warnings.any((warning) => warning.contains('没有日期')), isTrue);
   });
 
   test('重复日期只保留第一篇', () {

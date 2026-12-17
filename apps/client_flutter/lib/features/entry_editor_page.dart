@@ -17,8 +17,10 @@ import '../ui/md_fix/md_view_plus.dart';
 import '../ui/emoji_picker.dart';
 import '../ui/markdown_editor.dart';
 import '../ui/symbol_palette.dart';
+import '../ui/undo_stack.dart';
+import 'history_dialog.dart';
 
-enum EditorMode { edit, split, preview }
+enum EditorMode { edit, preview }
 
 /// 右侧编辑区：标题 + 正文 + 工具栏 + 附件条。
 ///
@@ -50,15 +52,19 @@ class EntryEditorPage extends StatefulWidget {
 }
 
 class _EntryEditorPageState extends State<EntryEditorPage> {
-  late final TextEditingController _titleController = TextEditingController(
+  late final UndoTextController _titleController = UndoTextController(
     text: widget.entry.title,
   );
-  late final MarkdownEditingController _bodyController = MarkdownEditingController(
-    text: widget.entry.bodyMd,
-  );
+  late final MarkdownEditingController _bodyController =
+      MarkdownEditingController(text: widget.entry.bodyMd);
   final FocusNode _bodyFocus = FocusNode();
+  final FocusNode _titleFocus = FocusNode();
   final ScrollController _bodyScroll = ScrollController();
-  final ScrollController _gutterScroll = ScrollController();
+
+  /// 正文实时字数：只有页脚监听，避免每次按键重建整页。
+  late final ValueNotifier<int> _bodyChars = ValueNotifier<int>(
+    countCharacters(widget.entry.bodyMd),
+  );
 
   EditorMode _mode = EditorMode.edit;
 
@@ -74,17 +80,42 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   AppState get _state => widget.state;
 
+  /// 内容被外部改写（恢复历史版本）时，state 的 contentEpoch 会变；
+  /// 记住自己看过的值，变了就整体重载输入框。
+  int _seenEpoch = 0;
+
   @override
   void initState() {
     super.initState();
     _reloadAttachments();
     _syncChild();
-    _bodyScroll.addListener(() {
-      if (_gutterScroll.hasClients && _bodyScroll.hasClients) {
-        _gutterScroll.jumpTo(_bodyScroll.offset);
-      }
-    });
+    _seenEpoch = _state.contentEpoch;
+    _state.addListener(_onStateChanged);
+  }
 
+  /// 其他页面（RAG 引用）把文字交过来：插到当前光标处并立刻落库。
+  void _onStateChanged() {
+    if (!mounted) return;
+    if (_seenEpoch != _state.contentEpoch) {
+      _seenEpoch = _state.contentEpoch;
+      _reloadFromState();
+    }
+    final text = _state.takePendingInsert();
+    if (text == null || text.isEmpty) return;
+    final value = _bodyController.value;
+    final start = value.selection.start < 0
+        ? value.text.length
+        : value.selection.start;
+    final end = value.selection.end < 0 ? start : value.selection.end;
+    final next = value.text.replaceRange(start, end, text);
+    _bodyController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: start + text.length),
+    );
+    Future<void>.microtask(() {
+      if (mounted) _state.draftChanged(body: next, immediate: true);
+    });
+    _bodyFocus.requestFocus();
   }
 
   @override
@@ -93,12 +124,11 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     if (oldWidget.entry.id != widget.entry.id) {
       _titleController.text = widget.entry.title;
       _bodyController.text = widget.entry.bodyMd;
+      // 换了一篇：旧文的撤销栈留着只会把上一篇的正文"还原"进这一篇。
+      _bodyController.clearHistory();
+      _titleController.clearHistory();
+      _bodyChars.value = countCharacters(widget.entry.bodyMd);
       _reloadAttachments();
-    _bodyScroll.addListener(() {
-      if (_gutterScroll.hasClients && _bodyScroll.hasClients) {
-        _gutterScroll.jumpTo(_bodyScroll.offset);
-      }
-    });
     }
     if (oldWidget.entry.id != widget.entry.id ||
         oldWidget.activeChildId != widget.activeChildId) {
@@ -108,13 +138,15 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   @override
   void dispose() {
+    _state.removeListener(_onStateChanged);
     _childSaveTimer?.cancel();
     _childBody?.dispose();
     _titleController.dispose();
     _bodyController.dispose();
     _bodyFocus.dispose();
+    _titleFocus.dispose();
     _bodyScroll.dispose();
-    _gutterScroll.dispose();
+    _bodyChars.dispose();
     super.dispose();
   }
 
@@ -122,7 +154,12 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   ///
   /// 切换前先把没落库的改动冲掉，避免「点走就丢」。
   void _syncChild() {
-    _flushChildNow();
+    unawaited(_flushChildNow());
+    // 切走前收掉空子笔记：子笔记要求有内容，主笔记才允许全空。
+    final leaving = _child;
+    if (leaving != null && _childSavedText.trim().isEmpty) {
+      unawaited(_state.pruneEmptyNote(widget.entry, leaving));
+    }
     final id = widget.activeChildId;
     _child = null;
     _childPreview = false;
@@ -139,14 +176,40 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     }
   }
 
+  /// 恢复历史版本后把输入框整体换成库里的内容。
+  ///
+  /// 直接赋 controller.text 不会触发 onChanged，所以不会立刻又被自动保存写回去；
+  /// 子笔记也用新附件内容重建一次 controller。
+  void _reloadFromState() {
+    final entry = _state.selected;
+    if (entry == null) return;
+    _titleController.text = entry.title;
+    _titleController.clearHistory();
+    final body = entry.bodyMd;
+    _bodyChars.value = countCharacters(body);
+    if (_bodyController.text != body) {
+      _bodyController.value = TextEditingValue(
+        text: body,
+        selection: TextSelection.collapsed(offset: body.length),
+      );
+      // 整篇重载（恢复历史版本等）不是用户编辑，清掉撤销栈免得撤回到别处。
+      _bodyController.clearHistory();
+    }
+    _reloadAttachments();
+    _syncChild();
+    setState(() {});
+  }
+
   void _onChildChanged(String value) {
     _childSaveTimer?.cancel();
-    _childSaveTimer = Timer(const Duration(milliseconds: 800), _flushChildNow);
+    _childSaveTimer = Timer(const Duration(milliseconds: 800), () {
+      unawaited(_flushChildNow());
+    });
     setState(() {});
   }
 
   /// 子笔记就地保存：同一份 md 更新内容，主文件里的链接由 AppState 同步重写。
-  void _flushChildNow() {
+  Future<void> _flushChildNow() async {
     _childSaveTimer?.cancel();
     final child = _child;
     final controller = _childBody;
@@ -154,22 +217,17 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     if (controller.text == _childSavedText) return;
     final text = controller.text;
     _childSavedText = text;
-    unawaited(
-      _state
-          .saveMarkdownNote(
-            widget.entry,
-            filename: child.filename,
-            text: text,
-            existing: child,
-          )
-          .then((saved) {
-            if (!mounted) return;
-            setState(() {
-              _child = saved;
-              _reloadAttachments();
-            });
-          }),
+    final saved = await _state.saveMarkdownNote(
+      widget.entry,
+      filename: child.filename,
+      text: text,
+      existing: child,
     );
+    if (!mounted) return;
+    setState(() {
+      _child = saved;
+      _reloadAttachments();
+    });
   }
 
   void _reloadAttachments() {
@@ -178,20 +236,24 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   void _onTitleChanged(String value) {
     _state.draftChanged(title: value);
-    _reloadAttachments();
-    _bodyScroll.addListener(() {
-      if (_gutterScroll.hasClients && _bodyScroll.hasClients) {
-        _gutterScroll.jumpTo(_bodyScroll.offset);
-      }
-    });
   }
 
   void _onBodyChanged(String value) {
     _state.draftChanged(body: value);
+    // 页脚字数自己走 ValueNotifier，不靠整页 setState。
+    _bodyChars.value = countCharacters(value);
     // wiki 补全触发：光标前未闭合的 `[[前缀`（库级候选，代码块内不弹）。
     final cursor = _bodyController.selection.baseOffset;
-    _wikiTrigger = detectWikiTrigger(value, cursor < 0 ? value.length : cursor);
-    setState(() {});
+    final trigger = detectWikiTrigger(
+      value,
+      cursor < 0 ? value.length : cursor,
+    );
+    // 只有补全弹窗的开关/候选变化才重建整页；普通输入让 TextField 自己重绘。
+    final changed =
+        (trigger == null) != (_wikiTrigger == null) ||
+        trigger?.start != _wikiTrigger?.start ||
+        trigger?.query != _wikiTrigger?.query;
+    if (changed) setState(() => _wikiTrigger = trigger);
   }
 
   MdWikiTrigger? _wikiTrigger;
@@ -212,8 +274,10 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     final trigger = _wikiTrigger;
     if (trigger == null) return const <String>[];
     return <String>[
-      for (final item
-          in rankWikiCandidates(trigger.query, _state.wikiCandidates()))
+      for (final item in rankWikiCandidates(
+        trigger.query,
+        _state.wikiCandidates(),
+      ))
         item.slug,
     ];
   }
@@ -239,6 +303,11 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   /// wiki 点击：库级解析（子笔记 / 别篇日记），解析不到给「目标不存在」提示。
   void _onWikiLink(String slug, String? heading) {
+    // 附件组引用：在本篇附件里按组弹列表，选一个打开。
+    if (slug.startsWith(attachmentGroupPrefix)) {
+      _openAttachmentGroup(slug.substring(attachmentGroupPrefix.length));
+      return;
+    }
     final target = _state.resolveSlug(slug);
     if (target == null) {
       _showMessage('链接目标不存在：[[$slug]]');
@@ -254,6 +323,59 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     }
     if (target.entryId == widget.entry.id) return;
     widget.onOpenEntry?.call(target.entryId);
+  }
+
+  /// `[[组:名]]`：列出本篇属于该组的附件，点选打开（子笔记就地编辑，文件交系统）。
+  Future<void> _openAttachmentGroup(String group) async {
+    final name = group.trim();
+    final members = <Attachment>[
+      for (final attachment in _attachments)
+        if (attachment.tags.contains(name)) attachment,
+    ];
+    if (members.isEmpty) {
+      _showMessage('本篇没有「$name」组的附件；在左栏三级导航的附件上点标签图标设组');
+      return;
+    }
+    final picked = await showDialog<Attachment>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('附件组 · $name'),
+        content: SizedBox(
+          width: 420,
+          child: ListView(
+            shrinkWrap: true,
+            children: <Widget>[
+              for (final attachment in members)
+                ListTile(
+                  dense: true,
+                  leading: Icon(
+                    isNoteAttachment(attachment)
+                        ? Icons.description_outlined
+                        : Icons.insert_drive_file_outlined,
+                    size: 20,
+                  ),
+                  title: Text(attachment.filename),
+                  subtitle: Text(formatBytes(attachment.sizeBytes)),
+                  onTap: () => Navigator.of(dialogContext).pop(attachment),
+                ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return;
+    if (isNoteAttachment(picked)) {
+      widget.onSelectLevel?.call(picked.id);
+      return;
+    }
+    final local = _resolveReference(picked.relativeRef);
+    if (local != null) _state.openInSystem(local);
   }
 
   /// wiki 补全条：输入 `[[` 时列出全库匹配项，点选插入闭合链接。
@@ -273,10 +395,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         children: <Widget>[
           Text('[[ 全库补全', style: theme.textTheme.labelSmall),
           for (final slug in suggestions.take(8))
-            ActionChip(
-              label: Text(slug),
-              onPressed: () => _insertWiki(slug),
-            ),
+            ActionChip(label: Text(slug), onPressed: () => _insertWiki(slug)),
         ],
       ),
     );
@@ -441,16 +560,116 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     if (_child != null) {
       return _buildChildNote(context);
     }
-    return Column(
-      children: <Widget>[
-        _buildToolbar(context),
-        const Divider(height: 1),
-        Expanded(child: _buildBody(context)),
-        _buildWikiBar(context),
-        const Divider(height: 1),
-        _buildFooter(context, scheme),
-      ],
+    return Focus(
+      canRequestFocus: false,
+      onKeyEvent: _handlePageKeys,
+      child: Column(
+        key: const Key('entry-editor-page'),
+        // 专注模式下工具栏/页脚收成 0 高，而不是从 children 里删掉：
+        // 同层增删会让正文的 Element 重建，滚动控制器会短暂挂到两个
+        // Scrollable 上（debug 下直接断言失败）。
+        children: <Widget>[
+          SizedBox(
+            height: _zen ? 0 : null,
+            child: _zen ? null : _buildToolbar(context),
+          ),
+          SizedBox(
+            height: _zen ? 0 : 1,
+            child: _zen ? null : const Divider(height: 1),
+          ),
+          Expanded(child: _buildBody(context)),
+          _buildWikiBar(context),
+          SizedBox(
+            height: _zen ? 0 : 1,
+            child: _zen ? null : const Divider(height: 1),
+          ),
+          SizedBox(
+            height: _zen ? 0 : null,
+            child: _zen ? null : _buildFooter(context, scheme),
+          ),
+        ],
+      ),
     );
+  }
+
+  /// 专注模式是纯界面状态，存在 AppState 里（不落库）。
+  bool get _zen => _state.editorZen;
+
+  void _toggleZen() => _state.setEditorZen(!_zen);
+
+  /// 页面级撤销/重做：渲染视图里勾任务、改交互模块时焦点不在正文输入框，
+  /// 正文自己的按键回调收不到，这里补上（用的是我们自己的快照栈）。
+  KeyEventResult _handlePageKeys(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final wantsUndo =
+        key == LogicalKeyboardKey.keyZ && !keyboard.isShiftPressed;
+    final wantsRedo =
+        key == LogicalKeyboardKey.keyY ||
+        (key == LogicalKeyboardKey.keyZ && keyboard.isShiftPressed);
+    if (!wantsUndo && !wantsRedo) return KeyEventResult.ignored;
+    // 正文/子笔记/标题输入框有焦点时由各自的按键回调处理，避免同一按键走两遍。
+    if (_bodyFocus.hasFocus || _titleFocus.hasFocus) {
+      return KeyEventResult.ignored;
+    }
+    final target = _undoTarget;
+    final changed = wantsUndo ? target.undo() : target.redo();
+    if (!changed) return KeyEventResult.ignored;
+    _applyUndoToState(target);
+    _focusUndoTarget(target);
+    return KeyEventResult.handled;
+  }
+
+  /// 撤销/重做后把焦点还给对应的输入框：点击菜单撤销时焦点会落在菜单上，
+  /// 不还回去的话光标位置虽然对了、但看不到。
+  void _focusUndoTarget(UndoStack target) {
+    final node = identical(target, _titleController) ? _titleFocus : _bodyFocus;
+    if (!node.hasFocus) node.requestFocus();
+  }
+
+  /// 当前该由谁响应撤销：标题框 > 子笔记 > 正文。
+  UndoStack get _undoTarget {
+    if (_titleFocus.hasFocus) return _titleController;
+    final child = _childBody;
+    if (child != null) return child;
+    return _bodyController;
+  }
+
+  /// 撤销/重做生效后，把新内容同步进草稿（子笔记走自己的防抖落库）。
+  void _applyUndoToState(UndoStack target) {
+    if (identical(target, _titleController)) {
+      _onTitleChanged(_titleController.text);
+      return;
+    }
+    final child = _childBody;
+    if (child != null && identical(target, child)) {
+      _onChildChanged(child.text);
+      return;
+    }
+    _onBodyChanged(_bodyController.text);
+  }
+
+  /// 单个输入框里的 Ctrl+Z / Ctrl+Y（标题、子笔记各自绑一份）。
+  KeyEventResult _handleFieldKeys(
+    FocusNode node,
+    KeyEvent event,
+    UndoStack controller,
+  ) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final undo = key == LogicalKeyboardKey.keyZ && !keyboard.isShiftPressed;
+    final redo =
+        key == LogicalKeyboardKey.keyY ||
+        (key == LogicalKeyboardKey.keyZ && keyboard.isShiftPressed);
+    if (!undo && !redo) return KeyEventResult.ignored;
+    final changed = undo ? controller.undo() : controller.redo();
+    if (!changed) return KeyEventResult.handled;
+    _applyUndoToState(controller);
+    return KeyEventResult.handled;
   }
 
   /// 子笔记就地编辑：面包屑 + 编辑/预览，800ms 防抖自动落库。
@@ -488,6 +707,18 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                   style: theme.textTheme.titleSmall,
                 ),
               ),
+              IconButton(
+                tooltip: '子笔记改名',
+                visualDensity: VisualDensity.compact,
+                onPressed: _busy ? null : _renameChildNote,
+                icon: const Icon(Icons.drive_file_rename_outline, size: 18),
+              ),
+              IconButton(
+                tooltip: '子笔记历史版本',
+                visualDensity: VisualDensity.compact,
+                onPressed: _openHistory,
+                icon: const Icon(Icons.history, size: 18),
+              ),
               SegmentedButton<bool>(
                 showSelectedIcon: false,
                 style: const ButtonStyle(visualDensity: VisualDensity.compact),
@@ -513,41 +744,54 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         const Divider(height: 1),
         Expanded(
           child: _childPreview
-              ? MarkdownViewPlus(
-                  data: controller.text,
-                  resolveLocalPath: _resolveReference,
-                  emoji: _state.emojiMap,
-                  resolveName: _nameOfReference,
-                  onOpenLink: _onOpenReference,
-                  resolveNote: _resolveNoteText,
-                  onModuleChanged: (lang, index, json) {
-                    controller.text = replaceBlock(controller.text, index, json);
-                    _onChildChanged(controller.text);
-                  },
-                  onTaskToggle: (index, checked) {
-                    controller.text = flipTask(controller.text, index, checked);
-                    _onChildChanged(controller.text);
-                  },
+              // 预览区可选中复制（选择器包住的只是渲染结果，不影响勾任务）。
+              ? SelectionArea(
+                  child: MarkdownViewPlus(
+                    data: controller.text,
+                    resolveLocalPath: _resolveReference,
+                    emoji: _state.emojiMap,
+                    resolveName: _nameOfReference,
+                    onOpenLink: _onOpenReference,
+                    resolveNote: _resolveNoteText,
+                    onModuleChanged: (lang, index, json) {
+                      writeBodyText(
+                        controller,
+                        replaceBlock(controller.text, index, json),
+                      );
+                      _onChildChanged(controller.text);
+                    },
+                    onTaskToggle: (index, checked) {
+                      writeBodyText(
+                        controller,
+                        flipTask(controller.text, index, checked),
+                      );
+                      _onChildChanged(controller.text);
+                    },
+                  ),
                 )
-              : Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                  child: TextField(
-                    key: const Key('child-note-editor'),
-                    controller: controller,
-                    focusNode: _bodyFocus,
-                    maxLines: null,
-                    expands: true,
-                    textAlignVertical: TextAlignVertical.top,
-                    style: style,
-                    inputFormatters: <TextInputFormatter>[
-                      AutoPairFormatter(),
-                    ],
-                    onChanged: _onChildChanged,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: EdgeInsets.zero,
-                      hintText: '写子笔记…自动保存，并用 [[其它子笔记]] 互链',
+              : Focus(
+                  onKeyEvent: (node, event) =>
+                      _handleFieldKeys(node, event, controller),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                    child: TextField(
+                      key: const Key('child-note-editor'),
+                      controller: controller,
+                      focusNode: _bodyFocus,
+                      maxLines: null,
+                      expands: true,
+                      textAlignVertical: TextAlignVertical.top,
+                      style: style,
+                      inputFormatters: <TextInputFormatter>[
+                        AutoPairFormatter(),
+                      ],
+                      onChanged: _onChildChanged,
+                      decoration: const InputDecoration(
+                        border: InputBorder.none,
+                        isDense: true,
+                        contentPadding: EdgeInsets.zero,
+                        hintText: '写子笔记…自动保存，并用 [[其它子笔记]] 互链',
+                      ),
                     ),
                   ),
                 ),
@@ -556,6 +800,84 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         _buildFooter(context, scheme, chars: controller.text.length),
       ],
     );
+  }
+
+  Future<void> _openHistory() async {
+    // 子笔记是 800ms 防抖落库：先冲一次，历史面板里的「当前」才是眼前看到的内容。
+    await _flushChildNow();
+    if (!mounted) return;
+    return showEntryHistory(
+      context,
+      state: _state,
+      entry: widget.entry,
+      noteFilename: _child?.filename,
+      noteTitle: _child?.filename,
+    );
+  }
+
+  /// 给当前子笔记改名：只换文件名，当天主笔记的链接行与 [[引用]] 同步重写。
+  Future<void> _renameChildNote() async {
+    final child = _child;
+    if (child == null) return;
+    await _flushChildNow();
+    if (!mounted) return;
+    final current = _child;
+    if (current == null) return;
+    final controller = TextEditingController(text: current.filename);
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('子笔记改名'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+          decoration: const InputDecoration(
+            labelText: '文件名',
+            hintText: '例如：学习笔记.md',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('改名'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+    final wanted = AppState.uniqueNoteName(raw, const <String>{});
+    setState(() => _busy = true);
+    try {
+      final renamed = await _state.renameMarkdownNote(
+        widget.entry,
+        current,
+        raw,
+      );
+      if (!mounted) return;
+      if (renamed.filename.toLowerCase() != wanted.toLowerCase()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('同一天已有「$wanted」，改用「${renamed.filename}」')),
+        );
+      }
+      setState(() {
+        _child = renamed;
+        _reloadAttachments();
+      });
+      // 主笔记里的链接行被改写了：同步回编辑框（不触发额外落库）。
+      final updated = _state.entryRepo.findById(widget.entry.id);
+      if (updated != null && _bodyController.text != updated.bodyMd) {
+        writeBodyText(_bodyController, updated.bodyMd);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _editTags() async {
@@ -614,22 +936,28 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   Widget _buildToolbar(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
+      key: const Key('editor-toolbar'),
       padding: const EdgeInsets.fromLTRB(20, 10, 12, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          TextField(
-            key: const Key('editor-title'),
-            controller: _titleController,
-            onChanged: _onTitleChanged,
-            textInputAction: TextInputAction.next,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-            decoration: const InputDecoration(
-              isDense: true,
-              border: InputBorder.none,
-              hintText: '标题（可留空，导出时取正文首行）',
+          Focus(
+            onKeyEvent: (node, event) =>
+                _handleFieldKeys(node, event, _titleController),
+            child: TextField(
+              key: const Key('editor-title'),
+              controller: _titleController,
+              focusNode: _titleFocus,
+              onChanged: _onTitleChanged,
+              textInputAction: TextInputAction.next,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+              decoration: const InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                hintText: '标题（可留空，导出时取正文首行）',
+              ),
             ),
           ),
           const SizedBox(height: 6),
@@ -650,18 +978,13 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                   segments: const <ButtonSegment<EditorMode>>[
                     ButtonSegment<EditorMode>(
                       value: EditorMode.edit,
-                      icon: Icon(Icons.edit_note, size: 18),
-                      label: Text('编辑'),
-                    ),
-                    ButtonSegment<EditorMode>(
-                      value: EditorMode.split,
-                      icon: Icon(Icons.vertical_split_outlined, size: 18),
-                      label: Text('分栏'),
+                      icon: Icon(Icons.code, size: 18),
+                      label: Text('源码'),
                     ),
                     ButtonSegment<EditorMode>(
                       value: EditorMode.preview,
                       icon: Icon(Icons.visibility_outlined, size: 18),
-                      label: Text('预览'),
+                      label: Text('渲染'),
                     ),
                   ],
                   selected: <EditorMode>{_mode},
@@ -691,32 +1014,60 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                       tooltip: '编辑工具',
                       icon: const Icon(Icons.more_horiz),
                       onSelected: (value) {
-                        if (value == 'find') {
+                        if (value == 'undo') {
+                          final target = _undoTarget;
+                          if (target.undo()) {
+                            _applyUndoToState(target);
+                            _focusUndoTarget(target);
+                          }
+                        } else if (value == 'redo') {
+                          final target = _undoTarget;
+                          if (target.redo()) {
+                            _applyUndoToState(target);
+                            _focusUndoTarget(target);
+                          }
+                        } else if (value == 'find') {
                           showFindReplaceDialog(
                             context,
                             _bodyController,
                             () => _onBodyChanged(_bodyController.text),
                           );
                         } else if (value == 'outline') {
-                          showOutlineDialog(context, _bodyController, _bodyFocus);
+                          showOutlineDialog(
+                            context,
+                            _bodyController,
+                            _bodyFocus,
+                          );
                         } else if (value == 'commands') {
                           showCommandPalette(
                             context,
                             _bodyController,
-                            onChanged: () => _onBodyChanged(_bodyController.text),
+                            onChanged: () =>
+                                _onBodyChanged(_bodyController.text),
                           );
                         }
                       },
-                      itemBuilder: (menuContext) => const <PopupMenuEntry<String>>[
+                      itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
                         PopupMenuItem<String>(
+                          value: 'undo',
+                          enabled: _undoTarget.canUndo,
+                          child: const Text('撤销（Ctrl+Z）'),
+                        ),
+                        PopupMenuItem<String>(
+                          value: 'redo',
+                          enabled: _undoTarget.canRedo,
+                          child: const Text('重做（Ctrl+Shift+Z）'),
+                        ),
+                        const PopupMenuDivider(),
+                        const PopupMenuItem<String>(
                           value: 'find',
                           child: Text('查找替换（Ctrl+F）'),
                         ),
-                        PopupMenuItem<String>(
+                        const PopupMenuItem<String>(
                           value: 'outline',
                           child: Text('大纲'),
                         ),
-                        PopupMenuItem<String>(
+                        const PopupMenuItem<String>(
                           value: 'commands',
                           child: Text('命令面板（Ctrl+P）'),
                         ),
@@ -729,7 +1080,8 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                     ),
                     IconButton(
                       tooltip: '符号与公式',
-                      onPressed: () => showSymbolPalette(context, _bodyController),
+                      onPressed: () =>
+                          showSymbolPalette(context, _bodyController),
                       icon: const Icon(Icons.functions),
                     ),
                     IconButton(
@@ -746,6 +1098,17 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                       tooltip: '粘贴截图（Ctrl+Shift+V）',
                       onPressed: _busy ? null : _pasteScreenshot,
                       icon: const Icon(Icons.add_photo_alternate_outlined),
+                    ),
+                    IconButton(
+                      tooltip: '历史版本',
+                      onPressed: _openHistory,
+                      icon: const Icon(Icons.history),
+                    ),
+                    IconButton(
+                      key: const Key('zen-toggle'),
+                      tooltip: '专注模式（Ctrl+Shift+F）',
+                      onPressed: _toggleZen,
+                      icon: const Icon(Icons.center_focus_strong_outlined),
                     ),
                     IconButton(
                       tooltip: '导出为 .md',
@@ -822,7 +1185,9 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                     tooltip: row.excerpt,
                     onPressed: () {
                       if (row.entryId == widget.entry.id) {
-                        final attachment = _noteOfEntryByFilename(row.noteFilename);
+                        final attachment = _noteOfEntryByFilename(
+                          row.noteFilename,
+                        );
                         if (attachment != null) {
                           widget.onSelectLevel?.call(attachment.id);
                         }
@@ -865,54 +1230,94 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       case EditorMode.edit:
         return _buildEditor(context);
       case EditorMode.preview:
-        return MarkdownViewPlus(
-          data: _bodyController.text,
-          resolveLocalPath: _resolveReference,
-          emoji: _state.emojiMap,
-          resolveName: _nameOfReference,
-          onOpenLink: _onOpenReference,
-          onModuleChanged: _onModuleChanged,
-          onTaskToggle: _onTaskToggle,
-          resolveNote: _resolveNoteText,
-          onWikiLink: _onWikiLink,
-        );
-      case EditorMode.split:
-        return Row(
-          children: <Widget>[
-            Expanded(child: _buildEditor(context)),
-            const VerticalDivider(width: 1),
-            Expanded(
-              child: MarkdownViewPlus(
-                data: _bodyController.text,
-                resolveLocalPath: _resolveReference,
-                emoji: _state.emojiMap,
-                resolveName: _nameOfReference,
-                onOpenLink: _onOpenReference,
-                onModuleChanged: _onModuleChanged,
-                onTaskToggle: _onTaskToggle,
-                resolveNote: _resolveNoteText,
-                onWikiLink: _onWikiLink,
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 48),
-              ),
+        // 渲染视图里没有输入框，焦点得落在这个 Focus 上，Ctrl+Z 才有人接：
+        // 勾任务、改交互模块都是结构改动，用户第一反应就是按撤销。
+        return Focus(
+          key: const Key('preview-focus'),
+          autofocus: true,
+          onKeyEvent: _handlePageKeys,
+          // 预览区可选中复制（整篇包一层，文字、表格、代码块都能拖选）。
+          child: SelectionArea(
+            child: MarkdownViewPlus(
+              data: _bodyController.text,
+              resolveLocalPath: _resolveReference,
+              emoji: _state.emojiMap,
+              resolveName: _nameOfReference,
+              onOpenLink: _onOpenReference,
+              onModuleChanged: _onModuleChanged,
+              onTaskToggle: _onTaskToggle,
+              onCalloutRollover: _onCalloutRollover,
+              editable: true,
+              onSegmentCommit: _onSegmentCommit,
+              resolveNote: _resolveNoteText,
+              onWikiLink: _onWikiLink,
             ),
-          ],
+          ),
         );
     }
+  }
+
+  /// 渲染层块提交：替换该段源码并立即落库。
+  void _onSegmentCommit(int start, int end, String replacement) {
+    final text = _bodyController.text;
+    if (start < 0 || end < start || end > text.length) return;
+    final next = text.replaceRange(start, end, replacement);
+    if (next == text) return;
+    writeBodyText(_bodyController, next);
+    _state.draftChanged(body: next, immediate: true);
   }
 
   /// 预览勾选普通任务：翻转正文第 index 个 checkbox 并立即落库。
   void _onTaskToggle(int index, bool checked) {
     final body = flipTask(_bodyController.text, index, checked);
     if (body == _bodyController.text) return;
-    _bodyController.text = body;
+    writeBodyText(_bodyController, body);
     _state.draftChanged(body: body, immediate: true);
+  }
+
+  /// 计划便签「顺延未完成」：先写目标日，再把原任务勾上并标记。
+  Future<void> _onCalloutRollover(String raw, List<String> tasks) async {
+    if (tasks.isEmpty) return;
+    final now = DateTime.now();
+    final tomorrow = DateTime(now.year, now.month, now.day + 1);
+    final target = await showDatePicker(
+      context: context,
+      initialDate: tomorrow,
+      firstDate: DateTime(now.year - 1, now.month, now.day),
+      lastDate: DateTime(now.year + 1, now.month, now.day),
+      helpText: '把未完成任务顺延到',
+      cancelText: '取消',
+      confirmText: '顺延',
+    );
+    if (target == null || !mounted) return;
+    try {
+      final landed = await _state.rolloverPlanTasks(
+        tasks: tasks,
+        fromDate: widget.entry.entryDate,
+        targetDate: target,
+      );
+      final label = '${landed.month}月${landed.day}日';
+      final body = markRolledOverTasks(_bodyController.text, tasks, label);
+      if (body != _bodyController.text && mounted) {
+        writeBodyText(_bodyController, body);
+        _state.draftChanged(body: body, immediate: true);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(SnackBar(content: Text('已顺延 ${tasks.length} 项到 $label')));
+    } on Object catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text('顺延失败：$error')));
+    }
   }
 
   /// 交互模块编辑：把新 JSON 写回正文对应代码块并立即落库。
   void _onModuleChanged(String lang, int index, String newJson) {
     final body = replaceBlock(_bodyController.text, index, newJson);
     if (body == _bodyController.text) return;
-    _bodyController.text = body;
+    writeBodyText(_bodyController, body);
     _state.draftChanged(body: body, immediate: true);
   }
 
@@ -923,157 +1328,133 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       theme.colorScheme.onSurface,
       fontFamily: _state.editorFont,
     );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final editorWidth = constraints.maxWidth - 46;
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              SizedBox(
-                width: 36,
-                child: ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _bodyController,
-                  builder: (context, value, _) {
-                    final lines = value.text.split('\n');
-                    final offset = value.selection.baseOffset.clamp(0, value.text.length);
-                    final currentLine =
-                        '\n'.allMatches(value.text.substring(0, offset)).length;
-                    final heights = <double>[];
-                    final scheme = theme.colorScheme;
-                    var inFence = false;
-                    for (final line in lines) {
-                      // 必须用与控制器相同的 span 度量：粗体标题字形更宽、
-                      // 围栏内换等宽字体，plain 样式量出的软换行位置与真实渲染
-                      // 不同，行号会累积漂移。
-                      final span = line.isEmpty
-                          ? TextSpan(text: ' ', style: style)
-                          : TextSpan(
-                              style: style,
-                              children: editorLineSpans(
-                                line,
-                                base: style,
-                                heading: scheme.primary,
-                                code: scheme.tertiary,
-                                mathColor: scheme.secondary,
-                                link: scheme.tertiary,
-                                inFence: inFence,
-                              ),
-                            );
-                      if (line.trimLeft().startsWith('```')) inFence = !inFence;
-                      final painter = TextPainter(
-                        text: span,
-                        textDirection: TextDirection.ltr,
-                      )..layout(maxWidth: math.max(editorWidth, 80));
-                      heights.add(math.max(painter.height, style.fontSize! * 1.6));
-                    }
-                    final children = <Widget>[];
-                    for (var i = 0; i < lines.length; i++) {
-                      children.add(
-                        SizedBox(
-                          height: heights[i],
-                          child: Align(
-                            alignment: Alignment.topRight,
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 2, right: 4),
-                              child: Text(
-                                '${i + 1}',
-                                style: style.copyWith(
-                                  fontSize: (style.fontSize ?? 14) * 0.8,
-                                  color: i == currentLine
-                                      ? theme.colorScheme.primary
-                                      : theme.colorScheme.onSurfaceVariant
-                                            .withValues(alpha: 0.45),
-                                  fontWeight: i == currentLine
-                                      ? FontWeight.w700
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-                    return SingleChildScrollView(
-                      controller: _gutterScroll,
-                      physics: const NeverScrollableScrollPhysics(),
-                      child: Column(children: children),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Focus(
-                  onKeyEvent: (node, event) {
-                    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                    final control = HardwareKeyboard.instance.isControlPressed;
-                    final shift = HardwareKeyboard.instance.isShiftPressed;
-                    if (control &&
-                        shift &&
-                        event.logicalKey == LogicalKeyboardKey.keyV) {
-                      _pasteScreenshot();
-                      return KeyEventResult.handled;
-                    }
-                    if (control && event.logicalKey == LogicalKeyboardKey.keyF) {
-                      showFindReplaceDialog(
-                        context,
-                        _bodyController,
-                        () => _onBodyChanged(_bodyController.text),
-                      );
-                      return KeyEventResult.handled;
-                    }
-                    if (control && event.logicalKey == LogicalKeyboardKey.keyP) {
-                      showCommandPalette(
-                        context,
-                        _bodyController,
-                        onChanged: () => _onBodyChanged(_bodyController.text),
-                      );
-                      return KeyEventResult.handled;
-                    }
-                    if (event.logicalKey == LogicalKeyboardKey.tab) {
-                      indentSelection(_bodyController, outdent: shift);
-                      _onBodyChanged(_bodyController.text);
-                      return KeyEventResult.handled;
-                    }
-                    if (event.logicalKey == LogicalKeyboardKey.enter &&
-                        !shift &&
-                        !control) {
-                      final next = continueListOnEnter(_bodyController.value);
-                      if (next != null) {
-                        _bodyController.value = next;
-                        _onBodyChanged(_bodyController.text);
-                        return KeyEventResult.handled;
-                      }
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  child: TextField(
-                    key: const Key('editor-body'),
-                    controller: _bodyController,
-                    focusNode: _bodyFocus,
-                    scrollController: _bodyScroll,
-                    onChanged: _onBodyChanged,
-                    maxLines: null,
-                    expands: true,
-                    textAlignVertical: TextAlignVertical.top,
-                    keyboardType: TextInputType.multiline,
-                    inputFormatters: <TextInputFormatter>[AutoPairFormatter()],
-                    style: style,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      isDense: true,
-                      contentPadding: EdgeInsets.zero,
-                      hintText: '写点什么…支持 Markdown，输入后自动保存',
+    return LayoutBuilder(
+      builder: (context, outer) {
+        // 专注模式下正文限宽约 900 居中：用左右内边距实现，
+        // 不改变子树结构（换结构会让滚动控制器短暂挂到两个 Scrollable）。
+        final extra = _zen ? math.max(0.0, (outer.maxWidth - 900) / 2) : 0.0;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20 + extra, 8, 20 + extra, 0),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final editorWidth = constraints.maxWidth - 46;
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 36,
+                    child: _LineNumberGutter(
+                      controller: _bodyController,
+                      scroll: _bodyScroll,
+                      editorWidth: editorWidth,
+                      style: style,
                     ),
                   ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Focus(
+                      onKeyEvent: (node, event) {
+                        if (event is! KeyDownEvent) {
+                          return KeyEventResult.ignored;
+                        }
+                        final control =
+                            HardwareKeyboard.instance.isControlPressed;
+                        final shift = HardwareKeyboard.instance.isShiftPressed;
+                        if (control &&
+                            shift &&
+                            event.logicalKey == LogicalKeyboardKey.keyZ) {
+                          if (_bodyController.redo()) {
+                            _onBodyChanged(_bodyController.text);
+                          }
+                          return KeyEventResult.handled;
+                        }
+                        if (control &&
+                            event.logicalKey == LogicalKeyboardKey.keyZ) {
+                          if (_bodyController.undo()) {
+                            _onBodyChanged(_bodyController.text);
+                          }
+                          return KeyEventResult.handled;
+                        }
+                        if (control &&
+                            event.logicalKey == LogicalKeyboardKey.keyY) {
+                          if (_bodyController.redo()) {
+                            _onBodyChanged(_bodyController.text);
+                          }
+                          return KeyEventResult.handled;
+                        }
+                        if (control &&
+                            shift &&
+                            event.logicalKey == LogicalKeyboardKey.keyV) {
+                          _pasteScreenshot();
+                          return KeyEventResult.handled;
+                        }
+                        if (control &&
+                            event.logicalKey == LogicalKeyboardKey.keyF) {
+                          showFindReplaceDialog(
+                            context,
+                            _bodyController,
+                            () => _onBodyChanged(_bodyController.text),
+                          );
+                          return KeyEventResult.handled;
+                        }
+                        if (control &&
+                            event.logicalKey == LogicalKeyboardKey.keyP) {
+                          showCommandPalette(
+                            context,
+                            _bodyController,
+                            onChanged: () =>
+                                _onBodyChanged(_bodyController.text),
+                          );
+                          return KeyEventResult.handled;
+                        }
+                        if (event.logicalKey == LogicalKeyboardKey.tab) {
+                          indentSelection(_bodyController, outdent: shift);
+                          _onBodyChanged(_bodyController.text);
+                          return KeyEventResult.handled;
+                        }
+                        if (event.logicalKey == LogicalKeyboardKey.enter &&
+                            !shift &&
+                            !control) {
+                          final next = continueListOnEnter(
+                            _bodyController.value,
+                          );
+                          if (next != null) {
+                            _bodyController.value = next;
+                            _onBodyChanged(_bodyController.text);
+                            return KeyEventResult.handled;
+                          }
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: TextField(
+                        key: const Key('editor-body'),
+                        controller: _bodyController,
+                        focusNode: _bodyFocus,
+                        scrollController: _bodyScroll,
+                        onChanged: _onBodyChanged,
+                        maxLines: null,
+                        expands: true,
+                        textAlignVertical: TextAlignVertical.top,
+                        keyboardType: TextInputType.multiline,
+                        inputFormatters: <TextInputFormatter>[
+                          AutoPairFormatter(),
+                        ],
+                        style: style,
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                          isDense: true,
+                          contentPadding: EdgeInsets.zero,
+                          hintText: '写点什么…支持 Markdown，输入后自动保存',
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -1082,9 +1463,9 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     final pattern = RegExp(r'^(\s*[-*+] \[)([ xX])(\])', multiLine: true);
     var text = _bodyController.text;
     if (pattern.allMatches(text).isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('正文里没有 - [ ] / - [x] 任务')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('正文里没有 - [ ] / - [x] 任务')));
       return;
     }
     await showDialog<void>(
@@ -1140,7 +1521,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     );
     if (!mounted) return;
     if (text != _bodyController.text) {
-      _bodyController.text = text;
+      writeBodyText(_bodyController, text);
       _state.draftChanged(body: text, immediate: true);
     }
   }
@@ -1151,8 +1532,17 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   }
 
   /// 新建子笔记：只问文件名，建完直接在编辑区里打开（不跳新页面）。
+  ///
+  /// 文件名必填、当天不重名（重名自动加序号）：约束放在子笔记上，
+  /// 主笔记只管导览，允许全空。
   Future<void> _createChildNote() async {
-    final controller = TextEditingController(text: '子笔记.md');
+    final taken = <String>{
+      for (final attachment in _attachments)
+        if (isNoteAttachment(attachment)) attachment.filename.toLowerCase(),
+    };
+    final controller = TextEditingController(
+      text: AppState.uniqueNoteName('', taken),
+    );
     final name = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1181,10 +1571,13 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     );
     controller.dispose();
     if (name == null || !mounted) return;
-    final trimmed = name.trim();
-    final filename = trimmed.isEmpty
-        ? '子笔记.md'
-        : (trimmed.toLowerCase().endsWith('.md') ? trimmed : '$trimmed.md');
+    final wanted = AppState.uniqueNoteName(name, const <String>{});
+    final filename = AppState.uniqueNoteName(name, taken);
+    if (filename.toLowerCase() != wanted.toLowerCase()) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('同一天已有「$wanted」，改用「$filename」')));
+    }
     setState(() => _busy = true);
     try {
       final note = await _state.saveMarkdownNote(
@@ -1195,7 +1588,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
       if (!mounted) return;
       final updated = _state.entryRepo.findById(widget.entry.id);
       if (updated != null) {
-        _bodyController.text = updated.bodyMd;
+        writeBodyText(_bodyController, updated.bodyMd);
         _onBodyChanged(updated.bodyMd);
       }
       _reloadAttachments();
@@ -1206,25 +1599,20 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   }
 
   /// [chars] 传子笔记字数时，页脚只报那一篇（就地编辑子笔记的场景）。
-  Widget _buildFooter(
-    BuildContext context,
-    ColorScheme scheme, {
-    int? chars,
-  }) {
+  Widget _buildFooter(BuildContext context, ColorScheme scheme, {int? chars}) {
     final theme = Theme.of(context);
     final childMode = chars != null;
-    final mainChars = countCharacters(_bodyController.text);
     var childChars = 0;
     for (final attachment in _attachments) {
       if (!attachment.filename.toLowerCase().endsWith('.md')) continue;
       childChars += countCharacters(_state.attachmentText(attachment) ?? '');
     }
-    final totalChars = childMode ? chars : mainChars + childChars;
     final updated = widget.entry.updatedAt;
     final style = theme.textTheme.labelSmall?.copyWith(
       color: scheme.onSurfaceVariant,
     );
     return Padding(
+      key: const Key('editor-footer'),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: SizedBox(
         width: double.infinity,
@@ -1234,17 +1622,24 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           spacing: 12,
           runSpacing: 2,
           children: <Widget>[
-            Tooltip(
-              message:
-                  '字数按字符统计：不计空格与换行，Markdown 标记（#、*、[] 等）也计入。\n'
-                  '当前 $totalChars 字。',
-              child: Text(
-                childMode
-                    ? '子笔记 · $totalChars 字'
-                    : '${formatDayLabel(widget.entry.entryDate)} · $totalChars 字'
-                          '${childChars > 0 ? '（子 $childChars）' : ''}',
-                style: style,
-              ),
+            // 主笔记字数走 ValueNotifier：输入时只重建这一小块，不重建整页。
+            ValueListenableBuilder<int>(
+              valueListenable: _bodyChars,
+              builder: (context, mainChars, _) {
+                final totalChars = childMode ? chars : mainChars + childChars;
+                return Tooltip(
+                  message:
+                      '字数按字符统计：不计空格与换行，Markdown 标记（#、*、[] 等）也计入。\n'
+                      '当前 $totalChars 字。',
+                  child: Text(
+                    childMode
+                        ? '子笔记 · $totalChars 字'
+                        : '${formatDayLabel(widget.entry.entryDate)} · $totalChars 字'
+                              '${childChars > 0 ? '（子 $childChars）' : ''}',
+                    style: style,
+                  ),
+                );
+              },
             ),
             Tooltip(
               message:
@@ -1312,6 +1707,190 @@ class _TagEditDialogState extends State<_TagEditDialog> {
           child: const Text('保存'),
         ),
       ],
+    );
+  }
+}
+
+/// 行号栏：只渲染可视区，行高按「行内容 + 围栏状态 + 宽度 + 字号」缓存。
+///
+/// 旧实现每次按键都对全文每行 `TextPainter.layout` 一遍，再建等量 SizedBox：
+/// 5000 行光度量就 ~600ms。现在三件事：
+/// 1. 行高只在第一次遇到这一行时度量，之后命中缓存；
+/// 2. 只给可视区（+120px 缓冲）建 Text，不再建几千个 Widget；
+/// 3. 行号直接按正文滚动偏移平移，不再维护第二个 ScrollController 做同步。
+class _LineNumberGutter extends StatefulWidget {
+  const _LineNumberGutter({
+    required this.controller,
+    required this.scroll,
+    required this.editorWidth,
+    required this.style,
+  });
+
+  final TextEditingController controller;
+  final ScrollController scroll;
+  final double editorWidth;
+  final TextStyle style;
+
+  @override
+  State<_LineNumberGutter> createState() => _LineNumberGutterState();
+}
+
+class _LineNumberGutterState extends State<_LineNumberGutter> {
+  final Map<String, double> _heightCache = <String, double>{};
+  static const int _cacheLimit = 40000;
+
+  /// 上一次算过的行高前缀和；纯滚动时直接复用，不重复扫全文。
+  String _metricsText = '';
+  String _metricsSignature = '';
+  List<double> _tops = const <double>[];
+  List<String> _lines = const <String>[];
+
+  late final Listenable _repaint = Listenable.merge(<Listenable>[
+    widget.controller,
+    widget.scroll,
+  ]);
+
+  String get _signature =>
+      '${widget.editorWidth}|${widget.style.fontSize}|'
+      '${widget.style.fontFamily}|${widget.style.height}';
+
+  double _heightOf(String line, bool inFence, ColorScheme scheme) {
+    final key = '$_signature|${inFence ? 1 : 0}|$line';
+    final cached = _heightCache[key];
+    if (cached != null) return cached;
+    // 必须用与控制器相同的 span 度量：粗体标题字形更宽、围栏内换等宽字体，
+    // plain 样式量出的软换行位置与真实渲染不同，行号会累积漂移。
+    final span = line.isEmpty
+        ? TextSpan(text: ' ', style: widget.style)
+        : TextSpan(
+            style: widget.style,
+            children: editorLineSpans(
+              line,
+              base: widget.style,
+              heading: scheme.primary,
+              code: scheme.tertiary,
+              mathColor: scheme.secondary,
+              link: scheme.tertiary,
+              inFence: inFence,
+            ),
+          );
+    final painter = TextPainter(text: span, textDirection: TextDirection.ltr)
+      ..layout(maxWidth: math.max(widget.editorWidth, 80));
+    final height = math.max(
+      painter.height,
+      (widget.style.fontSize ?? 14) * 1.6,
+    );
+    if (_heightCache.length > _cacheLimit) _heightCache.clear();
+    _heightCache[key] = height;
+    return height;
+  }
+
+  void _ensureMetrics(ColorScheme scheme) {
+    final text = widget.controller.text;
+    if (text == _metricsText && _signature == _metricsSignature) return;
+    final lines = text.split('\n');
+    final tops = List<double>.filled(lines.length + 1, 0);
+    var inFence = false;
+    for (var i = 0; i < lines.length; i++) {
+      tops[i + 1] = tops[i] + _heightOf(lines[i], inFence, scheme);
+      if (lines[i].trimLeft().startsWith('```')) inFence = !inFence;
+    }
+    _lines = lines;
+    _tops = tops;
+    _metricsText = text;
+    _metricsSignature = _signature;
+  }
+
+  /// 光标所在行（按硬换行数，不分配子串）。
+  int _lineAt(int offset) {
+    var line = 0;
+    var index = _metricsText.indexOf('\n');
+    while (index >= 0 && index < offset) {
+      line++;
+      index = _metricsText.indexOf('\n', index + 1);
+    }
+    return line;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewport = constraints.maxHeight;
+        return SizedBox(
+          height: viewport.isFinite ? viewport : null,
+          child: ClipRect(
+            child: ListenableBuilder(
+              listenable: _repaint,
+              builder: (context, _) {
+                _ensureMetrics(scheme);
+                final text = widget.controller.text;
+                final selection = widget.controller.selection;
+                final offset = selection.baseOffset < 0
+                    ? text.length
+                    : selection.baseOffset.clamp(0, text.length);
+                final currentLine = _lineAt(offset);
+                final scrollOffset = widget.scroll.hasClients
+                    ? widget.scroll.offset
+                    : 0.0;
+                final bottom =
+                    scrollOffset + (viewport.isFinite ? viewport : 800) + 120;
+
+                // 二分找第一个可见行：tops 单调递增。
+                var low = 0;
+                var high = _tops.length - 1;
+                while (low < high) {
+                  final mid = (low + high + 1) ~/ 2;
+                  if (_tops[mid] <= scrollOffset) {
+                    low = mid;
+                  } else {
+                    high = mid - 1;
+                  }
+                }
+                final first = low.clamp(
+                  0,
+                  _lines.isEmpty ? 0 : _lines.length - 1,
+                );
+                var last = first;
+                while (last < _lines.length && _tops[last] < bottom) {
+                  last++;
+                }
+
+                return Stack(
+                  clipBehavior: Clip.hardEdge,
+                  children: <Widget>[
+                    for (var i = first; i < last; i++)
+                      Positioned(
+                        key: ValueKey<String>('gutter-$i'),
+                        top: _tops[i] - scrollOffset,
+                        right: 0,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 2, right: 4),
+                          child: Text(
+                            '${i + 1}',
+                            style: widget.style.copyWith(
+                              fontSize: (widget.style.fontSize ?? 14) * 0.8,
+                              color: i == currentLine
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant.withValues(
+                                      alpha: 0.45,
+                                    ),
+                              fontWeight: i == currentLine
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+      },
     );
   }
 }

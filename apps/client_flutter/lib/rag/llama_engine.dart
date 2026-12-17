@@ -1,0 +1,485 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import '../core/app_paths.dart';
+import 'llama_models.dart';
+
+/// 内置推理后端：按硬件自动挑，启动失败逐级降级（CUDA → Vulkan → CPU）。
+enum LlamaBackend { cuda, vulkan, cpu }
+
+extension LlamaBackendInfo on LlamaBackend {
+  String get label => switch (this) {
+    LlamaBackend.cuda => 'CUDA（NVIDIA GPU）',
+    LlamaBackend.vulkan => 'Vulkan（通用 GPU）',
+    LlamaBackend.cpu => 'CPU',
+  };
+
+  String get dirName => name;
+
+  bool get usesGpu => this != LlamaBackend.cpu;
+}
+
+/// 按本机硬件给出后端优先级：有 NVIDIA 驱动先 CUDA，有 Vulkan 运行库再 Vulkan，
+/// CPU 永远兜底。只看运行库是否存在，不真跑推理——真正的可用性由启动降级链验证。
+List<LlamaBackend> detectLlamaBackends() {
+  final order = <LlamaBackend>[];
+  if (Platform.isWindows) {
+    final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    final system32 = p.join(sysRoot, 'System32');
+    if (File(p.join(system32, 'nvcuda.dll')).existsSync()) {
+      order.add(LlamaBackend.cuda);
+    }
+    if (File(p.join(system32, 'vulkan-1.dll')).existsSync()) {
+      order.add(LlamaBackend.vulkan);
+    }
+  } else {
+    for (final dir in const <String>[
+      '/usr/lib/x86_64-linux-gnu',
+      '/usr/lib64',
+      '/usr/lib',
+    ]) {
+      if (File(p.join(dir, 'libvulkan.so.1')).existsSync()) {
+        order.add(LlamaBackend.vulkan);
+        break;
+      }
+    }
+  }
+  order.add(LlamaBackend.cpu);
+  return order;
+}
+
+/// 内置引擎不可用（缺二进制 / 缺模型 / 全部后端启动失败）。
+/// 消息面向用户、说清下一步；不含「连不上」等瞬时错误标记，避免被无谓重试。
+class LlamaUnavailable implements Exception {
+  const LlamaUnavailable(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+/// 一个已就绪的 llama-server 实例。
+class LlamaServerHandle {
+  const LlamaServerHandle({
+    required this.backend,
+    required this.model,
+    required this.port,
+  });
+
+  final LlamaBackend backend;
+  final String model;
+  final int port;
+
+  /// OpenAI 兼容地址（chat/completions、embeddings、models 都在这下面）。
+  String get baseUrl => 'http://127.0.0.1:$port/v1';
+}
+
+/// 组装 llama-server 启动参数（独立成函数便于单测）。
+List<String> buildLlamaServerArgs({
+  required String modelPath,
+  required String alias,
+  required int port,
+  required LlamaBackend backend,
+  bool embeddings = false,
+  int ctxSize = 0,
+}) {
+  final ctx = ctxSize > 0 ? ctxSize : 4096;
+  return <String>[
+    '--model', modelPath,
+    '--host', '127.0.0.1',
+    '--port', '$port',
+    '--alias', alias,
+    '--ctx-size', '$ctx',
+    '--n-gpu-layers', backend.usesGpu ? '999' : '0',
+    '--no-webui',
+    if (embeddings) ...<String>[
+      '--embeddings',
+      // embedding 要求整段输入落进一个物理批次：默认 ubatch 512 会把
+      // 长切片直接拒掉（input too large）。批次对齐 ctx，保证 ctx 内任意切片可向量化。
+      '--batch-size', '$ctx',
+      '--ubatch-size', '$ctx',
+    ],
+  ];
+}
+
+typedef LlamaProcessSpawner =
+    Future<Process> Function(
+      String executable,
+      List<String> arguments,
+      String workingDirectory,
+    );
+
+/// 内置 llama.cpp 引擎：管理随程序分发的 llama-server 子进程。
+///
+/// 目录约定（绿色版，跟 exe 走）：
+/// ```
+/// <程序目录>/llama/
+///   bin/cuda/llama-server.exe   （fetch-llama-server.ps1 下载）
+///   bin/vulkan/llama-server.exe
+///   bin/cpu/llama-server.exe
+///   models/qwen3-8b-q4_k_m.gguf
+/// ```
+/// 开发/测试可用环境变量 `MDIARY_LLAMA_HOME` 或构造参数 [root] 指到别处。
+///
+/// 每个模型一个实例（对话与向量分开进程、各占一个空闲端口），懒启动：
+/// 第一次调用才拉起，进程退出后下次调用自动重启。应用退出时 [stopAll]。
+class LlamaEngine {
+  LlamaEngine({
+    List<LlamaBackend> Function()? hardwareProbe,
+    LlamaProcessSpawner? spawner,
+    String? root,
+    Duration? readyTimeout,
+    void Function(String line)? log,
+  }) : _hardwareProbe = hardwareProbe ?? detectLlamaBackends,
+       _spawner = spawner ?? _spawn,
+       _rootOverride = root,
+       _readyTimeout = readyTimeout ?? const Duration(seconds: 240),
+       _log = log ?? _silent;
+
+  /// 进程内共享实例：ModelRuntime / Embedder / 设置页都用它。
+  static final LlamaEngine shared = LlamaEngine();
+
+  final List<LlamaBackend> Function() _hardwareProbe;
+  final LlamaProcessSpawner _spawner;
+  final String? _rootOverride;
+  final Duration _readyTimeout;
+  final void Function(String line) _log;
+
+  final Map<String, _RunningServer> _servers = <String, _RunningServer>{};
+
+  /// 同一模型的并发下载去重（对话与向量同时首启时只下一份）。
+  final Map<String, Future<String>> _downloads = <String, Future<String>>{};
+
+  /// 模型文件就位：已有直接用；目录内的走按需下载（.part 续传）。
+  Future<String> _ensureModelFile(String model) {
+    final existing = resolveModelFile(model);
+    if (existing != null) return Future<String>.value(existing);
+    final spec = llamaModelSpecFor(model)!; // preflight 已保证目录内
+    return _downloads.putIfAbsent(spec.fileName, () async {
+      _log('llama-engine: 首次使用 ${spec.key}，按需下载 ${spec.label}'
+          '（约 ${spec.sizeLabel}）…');
+      try {
+        return await LlamaModelDownloader(log: _log).download(spec, modelsDir);
+      } on LlamaModelUnavailable catch (error) {
+        throw LlamaUnavailable(error.message);
+      } finally {
+        _downloads.remove(spec.fileName);
+      }
+    });
+  }
+
+  /// 上次启动成功的后端：下次优先，避免每次都从 CUDA 试错。
+  LlamaBackend? _preferred;
+
+  LlamaBackend? get preferredBackend => _preferred;
+
+  String get root {
+    final override = _rootOverride?.trim() ?? '';
+    if (override.isNotEmpty) return override;
+    final env = Platform.environment['MDIARY_LLAMA_HOME']?.trim() ?? '';
+    if (env.isNotEmpty) return env;
+    final exeDir = AppPaths.exeDirectory;
+    if (exeDir != null) return p.join(exeDir, 'llama');
+    if (AppPaths.isInitialized) return p.join(AppPaths.root.path, 'llama');
+    return p.join(Directory.systemTemp.path, 'mdiary-llama');
+  }
+
+  String get modelsDir => p.join(root, 'models');
+
+  String binaryPath(LlamaBackend backend) => p.join(
+    root,
+    'bin',
+    backend.dirName,
+    Platform.isWindows ? 'llama-server.exe' : 'llama-server',
+  );
+
+  /// 硬件探测顺序里，本机真的有二进制的后端。
+  List<LlamaBackend> availableBackends() => <LlamaBackend>[
+    for (final backend in _hardwareProbe())
+      if (File(binaryPath(backend)).existsSync()) backend,
+  ];
+
+  /// 模型名 → GGUF 文件。支持绝对路径、带/不带 `.gguf` 后缀的文件名。
+  String? resolveModelFile(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return null;
+    if (p.isAbsolute(trimmed)) {
+      return File(trimmed).existsSync() ? trimmed : null;
+    }
+    final candidates = <String>[
+      trimmed,
+      if (!trimmed.toLowerCase().endsWith('.gguf')) '$trimmed.gguf',
+    ];
+    for (final candidate in candidates) {
+      final file = File(p.join(modelsDir, candidate));
+      if (file.existsSync()) return file.path;
+    }
+    return null;
+  }
+
+  /// `llama/models` 下已就位的 GGUF（设置页下拉用）。
+  List<String> installedModels() {
+    final dir = Directory(modelsDir);
+    if (!dir.existsSync()) return const <String>[];
+    final names = <String>[
+      for (final entity in dir.listSync())
+        if (entity is File && entity.path.toLowerCase().endsWith('.gguf'))
+          p.basename(entity.path),
+    ];
+    names.sort();
+    return names;
+  }
+
+  /// 启动前体检：缺什么直接说清；null 表示可以启动。
+  /// 目录内的模型（qwen3-8b / bge-m3）缺文件不算错——首次使用按需下载。
+  String? preflight(String model) {
+    if (availableBackends().isEmpty) {
+      return '没有找到 llama-server 可执行文件（期望 ${p.join(root, 'bin')} '
+          '下有 cuda/vulkan/cpu 任一后端）。先运行 scripts/fetch-llama-server.ps1';
+    }
+    if (resolveModelFile(model) == null && llamaModelSpecFor(model) == null) {
+      return '缺少模型文件 $model：请把 GGUF 放到 $modelsDir';
+    }
+    return null;
+  }
+
+  /// 确保 `model` 的实例已就绪，返回 OpenAI 兼容地址。
+  ///
+  /// [embeddings] 为 true 时以 `--embeddings` 启动（向量专用实例，与对话分开）。
+  /// 按 CUDA → Vulkan → CPU（上次成功的优先）逐个尝试，全部失败才抛错。
+  Future<LlamaServerHandle> ensure(
+    String model, {
+    bool embeddings = false,
+    int ctxSize = 0,
+  }) async {
+    final key = '${embeddings ? 'embed' : 'chat'}:$model';
+    final existing = _servers[key];
+    if (existing != null) {
+      if (existing.alive) return existing.handle;
+      _servers.remove(key);
+      await existing.dispose();
+    }
+    final problem = preflight(model);
+    if (problem != null) throw LlamaUnavailable(problem);
+    final modelFile = await _ensureModelFile(model);
+
+    final backends = availableBackends();
+    final preferred = _preferred;
+    final ordered = <LlamaBackend>[
+      if (preferred != null && backends.contains(preferred)) preferred,
+      ...backends.where((backend) => backend != preferred),
+    ];
+    final failures = <String>[];
+    for (final backend in ordered) {
+      try {
+        final running = await _start(
+          backend,
+          model,
+          modelFile,
+          embeddings: embeddings,
+          ctxSize: ctxSize,
+        );
+        _servers[key] = running;
+        _preferred = backend;
+        _log('llama-engine: $model 已就绪（${backend.label}，端口 ${running.handle.port}）');
+        return running.handle;
+      } on Object catch (error) {
+        failures.add('${backend.label}：$error');
+        _log('llama-engine: ${backend.name} 启动 $model 失败：$error');
+      }
+    }
+    throw LlamaUnavailable(
+      '内置引擎启动失败（已按 CUDA→Vulkan→CPU 依次尝试）：${failures.join('；')}',
+    );
+  }
+
+  Future<_RunningServer> _start(
+    LlamaBackend backend,
+    String model,
+    String modelFile, {
+    required bool embeddings,
+    required int ctxSize,
+  }) async {
+    final port = await _freePort();
+    final exe = binaryPath(backend);
+    final args = buildLlamaServerArgs(
+      modelPath: modelFile,
+      alias: model,
+      port: port,
+      backend: backend,
+      embeddings: embeddings,
+      ctxSize: ctxSize,
+    );
+    final process = await _spawner(exe, args, p.dirname(exe));
+
+    final logFile = _logFileFor(model, backend);
+    logFile.parent.createSync(recursive: true);
+    final sink = logFile.openWrite(mode: FileMode.append);
+    final tail = _TailBuffer();
+    var alive = true;
+    process.stdout.listen(
+      (bytes) {
+        sink.add(bytes);
+        tail.add(bytes);
+      },
+      onError: (Object _) {},
+      cancelOnError: false,
+    );
+    process.stderr.listen(
+      (bytes) {
+        sink.add(bytes);
+        tail.add(bytes);
+      },
+      onError: (Object _) {},
+      cancelOnError: false,
+    );
+    unawaited(
+      process.exitCode.then((code) {
+        alive = false;
+        _log('llama-engine: $model（${backend.name}）进程退出，code=$code');
+      }),
+    );
+
+    try {
+      await _waitReady(port, isAlive: () => alive, tail: tail);
+    } on Object catch (error) {
+      process.kill();
+      await sink.close();
+      throw LlamaUnavailable('$error（日志：${logFile.path}）');
+    }
+
+    final handle = LlamaServerHandle(
+      backend: backend,
+      model: model,
+      port: port,
+    );
+    return _RunningServer(handle, process, sink, () => alive);
+  }
+
+  /// 轮询 `/health`：200 = 模型加载完成；503 = 还在加载。
+  /// 进程中途退出立即失败，并带上 stderr 尾巴方便定位（缺 DLL / 显存不足等）。
+  Future<void> _waitReady(
+    int port, {
+    required bool Function() isAlive,
+    required _TailBuffer tail,
+  }) async {
+    final deadline = DateTime.now().add(_readyTimeout);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 2);
+    try {
+      while (DateTime.now().isBefore(deadline)) {
+        if (!isAlive()) {
+          throw LlamaUnavailable('llama-server 进程提前退出').withTail(tail);
+        }
+        try {
+          final request = await client.getUrl(
+            Uri.parse('http://127.0.0.1:$port/health'),
+          );
+          final response = await request.close().timeout(
+            const Duration(seconds: 3),
+          );
+          await response.drain<void>();
+          if (response.statusCode == 200) return;
+        } on Object {
+          // 还没监听 / 加载中：继续等
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      }
+      throw LlamaUnavailable(
+        '等待模型加载超时（${_readyTimeout.inSeconds} 秒）',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  File _logFileFor(String model, LlamaBackend backend) {
+    final safe = model.replaceAll(RegExp(r'[^\w.\-]'), '_');
+    final dir = AppPaths.isInitialized
+        ? AppPaths.logsPath
+        : p.join(Directory.systemTemp.path, 'mdiary-llama');
+    return File(p.join(dir, 'llama-$safe-${backend.dirName}.log'));
+  }
+
+  static Future<int> _freePort() async {
+    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = socket.port;
+    await socket.close();
+    return port;
+  }
+
+  static Future<Process> _spawn(
+    String executable,
+    List<String> arguments,
+    String workingDirectory,
+  ) => Process.start(
+    executable,
+    arguments,
+    workingDirectory: workingDirectory,
+    // Windows 上不弹控制台窗口
+    mode: ProcessStartMode.normal,
+    runInShell: false,
+  );
+
+  /// 应用退出时调用：杀掉全部子进程、关日志。
+  Future<void> stopAll() async {
+    final servers = _servers.values.toList();
+    _servers.clear();
+    for (final server in servers) {
+      await server.dispose();
+    }
+  }
+
+  static void _silent(String line) {}
+}
+
+extension on LlamaUnavailable {
+  LlamaUnavailable withTail(_TailBuffer tail) {
+    final text = tail.text.trim();
+    if (text.isEmpty) return this;
+    return LlamaUnavailable('$message；输出尾部：$text');
+  }
+}
+
+class _RunningServer {
+  _RunningServer(this.handle, this._process, this._sink, this._isAlive);
+
+  final LlamaServerHandle handle;
+  final Process _process;
+  final IOSink _sink;
+  final bool Function() _isAlive;
+
+  bool get alive => _isAlive();
+
+  Future<void> dispose() async {
+    _process.kill();
+    try {
+      await _sink.close();
+    } on Object {
+      // 日志关闭失败不影响退出
+    }
+  }
+}
+
+/// 只保留输出尾部（约 2KB），进程启动失败时给用户看原因。
+class _TailBuffer {
+  final StringBuffer _buffer = StringBuffer();
+
+  void add(List<int> bytes) {
+    _buffer.write(utf8.decode(bytes, allowMalformed: true));
+    final text = _buffer.toString();
+    if (text.length > 4096) {
+      _buffer.clear();
+      _buffer.write(text.substring(text.length - 2048));
+    }
+  }
+
+  String get text {
+    final value = _buffer.toString();
+    return value.length <= 600 ? value : value.substring(value.length - 600);
+  }
+}

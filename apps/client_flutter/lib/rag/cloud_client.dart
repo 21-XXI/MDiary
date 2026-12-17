@@ -13,12 +13,17 @@ class CloudConfig {
     required this.model,
     required this.apiKey,
     this.temperature = 0.3,
+    this.extraBody = const <String, Object?>{},
   });
 
   final String baseUrl;
   final String model;
   final String apiKey;
   final double temperature;
+
+  /// 追加进请求体的额外字段（内置引擎用来关思考：`chat_template_kwargs`）。
+  /// 不覆盖标准字段。
+  final Map<String, Object?> extraBody;
 
   /// 去掉末尾斜杠，拼出 `/chat/completions`。
   Uri get chatUri {
@@ -92,7 +97,7 @@ Future<HttpClientResponse> _postChat(
       'json',
       charset: 'utf-8',
     );
-    final payload = <String, Object?>{...body};
+    final payload = <String, Object?>{...config.extraBody, ...body};
     if (disableThinking) {
       payload['thinking'] = <String, Object?>{'type': 'disabled'};
     }
@@ -198,7 +203,7 @@ class CloudAnswerer implements Answerer {
       yield '没有在日记里找到相关内容。';
       return;
     }
-    final prompt = OllamaAnswerer.buildPrompt(
+    final prompt = buildAnswerPrompt(
       question: question,
       sources: sources,
       history: history,
@@ -324,14 +329,14 @@ class CloudSummarizer implements Summarizer {
     required String body,
     required List<String> tags,
   }) async {
-    final prompt = OllamaSummarizer.buildPrompt(
+    final prompt = SummaryPrompts.buildPrompt(
       title: title,
       date: date,
       body: body,
       tags: tags,
     );
     final content = await _complete(prompt, jsonMode: true);
-    return OllamaSummarizer.parseSummary(content);
+    return SummaryPrompts.parseSummary(content);
   }
 
   @override
@@ -340,22 +345,22 @@ class CloudSummarizer implements Summarizer {
     required List<ReportInput> items,
     required List<String> attachments,
   }) async {
-    final prompt = OllamaSummarizer.buildReportPrompt(
+    final prompt = SummaryPrompts.buildReportPrompt(
       date: date,
       items: items,
       attachments: attachments,
     );
     final content = await _complete(prompt, jsonMode: false);
-    final text = OllamaSummarizer.stripFence(content);
+    final text = SummaryPrompts.stripFence(content);
     if (text.isEmpty) throw CloudUnavailable('云端返回了空日报');
     return text;
   }
 
   @override
   Future<SoulSections> generateSoul({required String digest}) async {
-    final prompt = OllamaSummarizer.buildSoulPrompt(digest);
+    final prompt = SummaryPrompts.buildSoulPrompt(digest);
     final content = await _complete(prompt, jsonMode: true);
-    final decoded = OllamaSummarizer.parseJsonObject(content);
+    final decoded = SummaryPrompts.parseJsonObject(content);
     String pick(String key) {
       final value = '${decoded[key] ?? ''}'.trim();
       return value.isEmpty ? '（模型没有给出）' : value;

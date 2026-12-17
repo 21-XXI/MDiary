@@ -3,13 +3,58 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// RAG 问答的一轮（持久化用；来源只存标签，重开后不可点击跳转）。
+/// 一条来源快照：重开页面后仍能显示 chip、点开片段与原文。
+class RagSourceSnapshot {
+  const RagSourceSnapshot({
+    required this.label,
+    required this.date,
+    this.entryId,
+    this.attachmentId,
+    this.kind = 'entry',
+    this.text = '',
+    this.snippet = '',
+  });
+
+  final String label;
+  final DateTime date;
+  final String? entryId;
+  final String? attachmentId;
+  final String kind;
+  final String text;
+  final String snippet;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'label': label,
+    'date': date.toIso8601String(),
+    'entryId': entryId,
+    'attachmentId': attachmentId,
+    'kind': kind,
+    'text': text,
+    'snippet': snippet,
+  };
+
+  factory RagSourceSnapshot.fromJson(Map<String, dynamic> json) =>
+      RagSourceSnapshot(
+        label: '${json['label'] ?? ''}',
+        date: DateTime.tryParse('${json['date'] ?? ''}') ?? DateTime.now(),
+        entryId: json['entryId'] is String ? json['entryId']! as String : null,
+        attachmentId: json['attachmentId'] is String
+            ? json['attachmentId']! as String
+            : null,
+        kind: '${json['kind'] ?? 'entry'}',
+        text: '${json['text'] ?? ''}',
+        snippet: '${json['snippet'] ?? ''}',
+      );
+}
+
+/// RAG 问答的一轮（持久化用；来源同时存标签与快照，重开后仍可点击）。
 class RagChatTurn {
   const RagChatTurn({
     required this.question,
     required this.answer,
     required this.at,
     this.sources = const <String>[],
+    this.sourceItems = const <RagSourceSnapshot>[],
     this.queries = const <String>[],
   });
 
@@ -17,6 +62,7 @@ class RagChatTurn {
   final String answer;
   final DateTime at;
   final List<String> sources;
+  final List<RagSourceSnapshot> sourceItems;
   final List<String> queries;
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -24,6 +70,7 @@ class RagChatTurn {
     'a': answer,
     'at': at.toIso8601String(),
     'sources': sources,
+    'source_items': <Object?>[for (final item in sourceItems) item.toJson()],
     'queries': queries,
   };
 
@@ -34,6 +81,13 @@ class RagChatTurn {
     sources: (json['sources'] is List)
         ? (json['sources'] as List).whereType<String>().toList()
         : const <String>[],
+    sourceItems: (json['source_items'] is List)
+        ? <RagSourceSnapshot>[
+            for (final item in json['source_items']! as List)
+              if (item is Map<String, dynamic>)
+                RagSourceSnapshot.fromJson(item),
+          ]
+        : const <RagSourceSnapshot>[],
     queries: (json['queries'] is List)
         ? (json['queries'] as List).whereType<String>().toList()
         : const <String>[],

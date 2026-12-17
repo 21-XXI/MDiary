@@ -97,9 +97,7 @@ void main() {
       2,
     );
     expect(
-      spans.any(
-        (s) => s.style?.decoration == TextDecoration.lineThrough,
-      ),
+      spans.any((s) => s.style?.decoration == TextDecoration.lineThrough),
       isTrue,
     );
   });
@@ -129,9 +127,7 @@ void main() {
     expect(inside.single.style?.fontFamily, 'Cascadia Mono');
   });
 
-  testWidgets('行号沟与控制器 span 完全一致（粗体标题/围栏/软换行度量同源）', (
-    tester,
-  ) async {
+  testWidgets('行号沟与控制器 span 完全一致（粗体标题/围栏/软换行度量同源）', (tester) async {
     const text =
         '# 一个很长很长很长很长很长很长很长很长很长很长很长很长的标题\n'
         '普通 *斜体* 与 ~~删除线~~ 和 `code`\n'
@@ -169,18 +165,36 @@ void main() {
               if (line.trimLeft().startsWith('```')) inFence = !inFence;
             }
             String sig(TextSpan s) =>
-                '${s.text}|${s.style?.color}|${s.style?.fontWeight}'
+                '${s.style?.color}|${s.style?.fontWeight}'
                 '|${s.style?.fontStyle}|${s.style?.fontFamily}'
                 '|${s.style?.decoration}';
-            final flat = rendered.children!
-                .whereType<TextSpan>()
-                .where((s) => s.text != '\n')
-                .map(sig)
-                .toList();
+            // 控制器会把相邻同样式行合并成一段，行号沟是按行建的：
+            // 逐字比样式，保证两边每一字的观感完全一致。
+            List<String> perChar(Iterable<TextSpan> spans) {
+              final out = <String>[];
+              for (final span in spans) {
+                final body = span.text ?? '';
+                for (var i = 0; i < body.length; i++) {
+                  // 换行本身没有观感，行号沟那边不建换行 span，这里一并跳过。
+                  if (body[i] == '\n') continue;
+                  out.add(sig(span));
+                }
+              }
+              return out;
+            }
+
+            final flat = perChar(
+              rendered.children!.whereType<TextSpan>().where(
+                (s) => s.text != '\n',
+              ),
+            );
+            final gutterStyles = perChar(gutter);
             parity =
-                flat.length == gutter.length &&
-                List.generate(flat.length, (i) => flat[i] == sig(gutter[i]))
-                    .every((ok) => ok);
+                flat.length == gutterStyles.length &&
+                List.generate(
+                  flat.length,
+                  (i) => flat[i] == gutterStyles[i],
+                ).every((ok) => ok);
             return const SizedBox();
           },
         ),

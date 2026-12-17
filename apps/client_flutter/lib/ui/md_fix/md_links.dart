@@ -40,6 +40,9 @@ class MdLinkRef {
 enum MdLinkKind { wiki, embed, note, anchor }
 
 final RegExp _wikiPattern = RegExp(r'(!?)\[\[([^\[\]\n]+)\]\]');
+
+/// 附件组引用前缀：`[[组:名]]` 在当前日记的附件组内解析，不进库级反链。
+const String attachmentGroupPrefix = '组:';
 final RegExp _mdLinkPattern = RegExp(
   r'\[([^\]\n]*)\]\(\s*([^)\s]+?)\s*(?:"[^"]*")?\s*\)',
 );
@@ -66,6 +69,8 @@ List<MdLinkRef> extractMdLinks(String body) {
         final bang = match.group(1) == '!';
         final inner = (match.group(2) ?? '').trim();
         if (inner.isEmpty) continue;
+        // 附件组引用在本篇内解析，不入库级链接/反链索引。
+        if (inner.startsWith(attachmentGroupPrefix)) continue;
         var target = inner;
         String? alias;
         final pipe = inner.indexOf('|');
@@ -255,9 +260,7 @@ String rewriteMdSlugRefs(String body, String oldSlug, String newSlug) {
   final from = normalizeSlug(oldSlug);
   final to = normalizeSlug(newSlug);
   if (from == to || from.isEmpty) return body;
-  final pattern = RegExp(
-    r'(!?\[\[)' + RegExp.escape(from) + r'(?=[\]|#])',
-  );
+  final pattern = RegExp(r'(!?\[\[)' + RegExp.escape(from) + r'(?=[\]|#])');
   final lines = body.split('\n');
   final out = <String>[];
   FenceInfo? fence;
@@ -281,9 +284,7 @@ String rewriteMdSlugRefs(String body, String oldSlug, String newSlug) {
 /// 一篇文档里所有「指向 [slug] 的引用」所在行号（1 起），跳转定位用。
 List<int> mdRefLines(String body, String slug) {
   final target = normalizeSlug(slug);
-  final pattern = RegExp(
-    r'\[\[(?:' + RegExp.escape(target) + r')(?=[\]|#])',
-  );
+  final pattern = RegExp(r'\[\[(?:' + RegExp.escape(target) + r')(?=[\]|#])');
   final result = <int>[];
   final lines = body.split('\n');
   FenceInfo? fence;

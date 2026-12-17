@@ -36,7 +36,7 @@ void main() {
       calls++;
       if (calls == 1) {
         throw Exception(
-          'Ollama 返回 500：llama-server process has terminated: exit status 0xc0000409',
+          '本地引擎返回 500：llama-server process has terminated: exit status 0xc0000409',
         );
       }
       return 'recovered';
@@ -103,21 +103,21 @@ void main() {
     const primary = ModelProfile(
       id: 'p1',
       name: '主',
-      provider: 'ollama',
-      baseUrl: 'http://127.0.0.1:11434',
-      model: 'qwen3:8b',
+      provider: 'llama',
+      baseUrl: '',
+      model: 'qwen3-8b',
     );
     const backup = ModelProfile(
       id: 'p2',
       name: '备',
-      provider: 'ollama',
-      baseUrl: 'http://127.0.0.1:11434',
-      model: 'qwen3:4b',
+      provider: 'llama',
+      baseUrl: '',
+      model: 'qwen3-4b',
     );
     final registry = ModelRegistry(profiles: <ModelProfile>[primary, backup])
         .withRole(ModelRole.chat, 'p1')
         .withFallback(ModelRole.chat, 'p2');
-    expect(registry.fallbackFor(ModelRole.chat)?.model, 'qwen3:4b');
+    expect(registry.fallbackFor(ModelRole.chat)?.model, 'qwen3-4b');
 
     final round = ModelRegistry.fromJson(registry.toJson());
     expect(round.fallbackFor(ModelRole.chat)?.id, 'p2');

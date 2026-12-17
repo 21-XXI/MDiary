@@ -50,7 +50,10 @@ void main() {
     store.append(a.id, AssistantMessage(role: 'user', text: '你好'));
     store.append(
       a.id,
-      AssistantMessage(role: 'card', card: <String, Object?>{'type': 'settings'}),
+      AssistantMessage(
+        role: 'card',
+        card: <String, Object?>{'type': 'settings'},
+      ),
     );
     final messages = store.loadMessages(a.id);
     expect(messages.length, 2);
@@ -70,16 +73,8 @@ void main() {
     final legacy = File(store.legacyChatPath);
     legacy.parent.createSync(recursive: true);
     legacy.writeAsStringSync(
-      '${jsonEncode(<String, Object?>{
-        'from_user': true,
-        'text': '问',
-        'at': DateTime(2026, 12, 1).toIso8601String(),
-      })}\n'
-      '${jsonEncode(<String, Object?>{
-        'from_user': false,
-        'text': '答',
-        'at': DateTime(2026, 12, 1).toIso8601String(),
-      })}\n',
+      '${jsonEncode(<String, Object?>{'from_user': true, 'text': '问', 'at': DateTime(2026, 12, 1).toIso8601String()})}\n'
+      '${jsonEncode(<String, Object?>{'from_user': false, 'text': '答', 'at': DateTime(2026, 12, 1).toIso8601String()})}\n',
     );
     store.migrateLegacyChat();
     final sessions = store.loadSessions();
@@ -138,7 +133,11 @@ void main() {
         maxSteps: 2,
       ),
       throwsA(
-        isA<AgentError>().having((error) => error.code, 'code', AgentError.budget),
+        isA<AgentError>().having(
+          (error) => error.code,
+          'code',
+          AgentError.budget,
+        ),
       ),
     );
   });
@@ -169,7 +168,10 @@ void main() {
     await state.bootstrap();
     // AppScope 必须在 MaterialApp 外（与 MDiaryApp 一致），push 路由才在 scope 内。
     await tester.pumpWidget(
-      AppScope(state: state, child: const MaterialApp(home: HomePage())),
+      AppScope(
+        state: state,
+        child: const MaterialApp(home: HomePage()),
+      ),
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
@@ -185,13 +187,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Agent 是右侧独立栏：展开后左栏列表仍常驻，编辑区让出一部分宽度
+    // Agent 是右侧独立栏：展开后左栏导航仍常驻，编辑区让出一部分宽度
     await tester.tap(find.byTooltip('展开 Agent 栏'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('和助手聊聊，或用下面的快捷操作'), findsOneWidget);
-    expect(find.text('切分'), findsOneWidget);
-    expect(find.text('新建日记'), findsWidgets, reason: '左栏列表常驻，不再被助手顶替');
+    expect(find.textContaining('Agent 助手'), findsOneWidget);
+    expect(find.text('命令/技能'), findsOneWidget);
+    expect(find.text('新建日记'), findsWidgets, reason: '左栏空库新建入口常驻，不再被助手顶替');
 
     // 角色按钮：默认最新 skill（没有 skill 时显示默认预设），可切到纯对话
     final personaButton = find.ancestor(
@@ -210,12 +212,12 @@ void main() {
     expect(state.memoryUsesSkill, isFalse);
     expect(find.text('角色：纯对话（不用 skill）'), findsOneWidget);
 
-    // Esc 收起助手栏（日记列表本来就在）
+    // Esc 收起助手栏（左栏导航本来就在）
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('切分'), findsNothing);
-    expect(find.text('新建日记'), findsWidgets, reason: '列表视图还在');
+    expect(find.text('命令/技能'), findsNothing);
+    expect(find.text('新建日记'), findsWidgets, reason: '左栏视图还在');
 
     state.dispose();
     db.dispose();

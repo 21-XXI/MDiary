@@ -12,6 +12,7 @@ import 'package:mdiary/data/markdown_io.dart';
 import 'package:mdiary/data/meta_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
 import 'package:mdiary/rag/answer.dart';
+import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/rag_service.dart';
 import 'package:mdiary/rag/rag_settings.dart';
 import 'package:mdiary/rag/skill_job.dart';
@@ -66,25 +67,19 @@ void main() {
     if (sandbox.existsSync()) sandbox.deleteSync(recursive: true);
   });
 
-  test('模型设置：读写 settings.json，并影响摘要/问答的模型 id', () async {
+  test('模型设置：角色配置决定摘要/问答模型 id，未配置回退内置默认', () async {
     // 覆盖版（测试注入）优先
     expect(state.ragSummarizer.modelId, 'fake:fake');
     expect(state.ragAnswerer.modelId, 'fake:fake-answer');
 
-    state.updateRagSettings(
-      state.ragSettings.copyWith(
-        askModel: 'qwen3:4b',
-        generateModel: 'qwen3:14b',
-        embedModel: 'bge-m3',
-        baseUrl: 'http://127.0.0.1:11434',
-      ),
+    // 显式写一份绑定了内置角色的 models.json：模型 id 跟着角色配置走
+    final modelsFile = File(p.join(sandbox.path, 'models.json'));
+    modelsFile.writeAsStringSync(
+      '{"version":2,"profiles":['
+      '{"id":"c","name":"c","provider":"llama","base_url":"","model":"qwen3-4b"},'
+      '{"id":"g","name":"g","provider":"llama","base_url":"","model":"qwen3-14b"}],'
+      '"roles":{"chat":"c","generate":"g"}}',
     );
-
-    final reloaded = RagSettingsStore(path: settingsFile.path).load();
-    expect(reloaded.askModel, 'qwen3:4b');
-    expect(reloaded.generateModel, 'qwen3:14b');
-
-    // 不注入时，取的是设置里的模型
     final plain = AppState(
       db: db,
       entryRepo: state.entryRepo,
@@ -97,10 +92,31 @@ void main() {
       directoryPicker: (title) async => null,
       dataRootPath: sandbox.path,
       ragSettingsStore: RagSettingsStore(path: settingsFile.path),
+      modelRegistryStore: ModelRegistryStore(path: modelsFile.path),
     );
-    expect(plain.ragSummarizer.modelId, 'ollama:qwen3:14b');
-    expect(plain.ragAnswerer.modelId, 'ollama:qwen3:4b');
+    expect(plain.ragSummarizer.modelId, 'llama:qwen3-14b');
+    expect(plain.ragAnswerer.modelId, 'llama:qwen3-4b');
     plain.dispose();
+
+    // 没有任何角色配置 → 内置默认模型
+    modelsFile.writeAsStringSync('{"version":2,"profiles":[],"roles":{}}');
+    final bare = AppState(
+      db: db,
+      entryRepo: state.entryRepo,
+      attachmentRepo: state.attachmentRepo,
+      metaRepo: state.metaRepo,
+      tagRepository: state.tagRepo,
+      store: state.store,
+      markdownIo: state.markdownIo,
+      filePicker: () async => null,
+      directoryPicker: (title) async => null,
+      dataRootPath: sandbox.path,
+      ragSettingsStore: RagSettingsStore(path: settingsFile.path),
+      modelRegistryStore: ModelRegistryStore(path: modelsFile.path),
+    );
+    expect(bare.ragSummarizer.modelId, 'llama:qwen3-8b');
+    expect(bare.ragAnswerer.modelId, 'llama:qwen3-8b');
+    bare.dispose();
   }, skip: false);
 
   test('问答：FakeAnswerer 流式输出，带 [日期-标题] 引用', () async {
@@ -146,7 +162,7 @@ void main() {
         .toList();
     expect(chunks.join(), startsWith('（继续）'));
 
-    final prompt = OllamaAnswerer.buildPrompt(
+    final prompt = buildAnswerPrompt(
       question: '那晚饭吃了什么？',
       sources: <AnswerSource>[
         AnswerSource(
@@ -166,7 +182,7 @@ void main() {
   });
 
   test('提示词包含来源与引用要求', () {
-    final prompt = OllamaAnswerer.buildPrompt(
+    final prompt = buildAnswerPrompt(
       question: '去年去了哪里？',
       sources: <AnswerSource>[
         AnswerSource(

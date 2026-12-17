@@ -156,11 +156,66 @@ void main() {
     expect(state.entries.single.id, a);
   }, skip: skip);
 
-  test('连续两次新建会清掉前一个空草稿，不产生垃圾条目', () async {
-    await state.createEntry();
-    await state.createEntry();
-    expect(state.entries.length, 1, reason: '空草稿应被清理');
+  test('空主笔记不再被清理：连续两次新建都保留（导览可以全空）', () async {
+    final first = await state.createEntry();
+    final second = await state.createEntry();
+    expect(state.entries.length, 2, reason: '主笔记允许全空，不再自动 purge');
+    expect(state.entryRepo.findById(first.id), isNotNull);
+    expect(state.entryRepo.findById(second.id), isNotNull);
+  }, skip: skip);
+
+  test('空子笔记会连链接行一起收掉，有内容的保留', () async {
+    final entry = await state.createEntry();
+    final blank = await state.saveMarkdownNote(
+      state.entryRepo.findById(entry.id)!,
+      filename: '空.md',
+      text: '   ',
+    );
+    final filled = await state.saveMarkdownNote(
+      state.entryRepo.findById(entry.id)!,
+      filename: '有内容.md',
+      text: '正文',
+    );
+    expect(state.attachmentsOf(entry.id).length, 2);
+
+    final fresh = state.entryRepo.findById(entry.id)!;
+    expect(await state.pruneEmptyNote(fresh, blank), isTrue);
+    expect(await state.pruneEmptyNote(fresh, filled), isFalse);
+
+    final names = state
+        .attachmentsOf(entry.id)
+        .map((attachment) => attachment.filename)
+        .toList();
+    expect(names, <String>['有内容.md']);
+    final body = state.entryRepo.findById(entry.id)!.bodyMd;
+    expect(body.contains(blank.sha256), isFalse, reason: '链接行要一起删掉');
+    expect(body.contains(filled.sha256), isTrue);
+  }, skip: skip);
+
+  test('ensureDailyEntry：当天有主笔记就复用，没有就新建一个空的', () async {
+    final created = await state.ensureDailyEntry();
+    expect(created.bodyMd, '');
+    final again = await state.ensureDailyEntry();
+    expect(again.id, created.id, reason: '一天只有一个主笔记');
     expect(state.entryRepo.count(), 1);
+
+    final yesterday = DateTime.now().subtract(const Duration(days: 1));
+    final older = await state.ensureDailyEntry(date: yesterday);
+    expect(older.id, isNot(created.id));
+    expect(state.entryRepo.count(), 2);
+  }, skip: skip);
+
+  test('uniqueNoteName：空名兜底、重名加序号、去掉 .md 后缀', () {
+    expect(AppState.uniqueNoteName('', const <String>{}), '笔记.md');
+    expect(
+      AppState.uniqueNoteName('学习.md', const <String>{'学习.md'}),
+      '学习 2.md',
+    );
+    expect(
+      AppState.uniqueNoteName('学习', const <String>{'学习.md', '学习 2.md'}),
+      '学习 3.md',
+    );
+    expect(AppState.uniqueNoteName('a/b', const <String>{}), 'a_b.md');
   }, skip: skip);
 
   test('编辑中途切换条目：两篇内容都正确落库', () async {

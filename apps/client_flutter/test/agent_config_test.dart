@@ -25,9 +25,57 @@ void main() {
     );
     expect(loaded.maxSteps, 7);
     expect(loaded.allowSearchDiary, isTrue);
+    expect(loaded.toolChatMode, 'auto', reason: '工具循环默认自动分流');
+    expect(loaded.toolChatEnabled(cloudChat: false), isFalse);
+    expect(loaded.toolChatEnabled(cloudChat: true), isTrue);
+    expect(
+      AgentConfig.fromJson(<String, Object?>{'allow_tool_chat': true})
+          .toolChatMode,
+      'on',
+      reason: '旧文件显式开过的保持开',
+    );
+    expect(
+      AgentConfig.fromJson(<String, Object?>{
+        'tool_chat_mode': 'off',
+        'allow_tool_chat': true,
+      }).toolChatMode,
+      'off',
+      reason: '新键优先于旧布尔',
+    );
     expect(
       AgentConfig.fromJson(<String, Object?>{'max_steps': 99}).maxSteps,
       12,
+    );
+  });
+
+  test('默认配置即标准助手档位', () {
+    expect(agentPresetOf(const AgentConfig()), AgentPreset.standard);
+  });
+
+  test('权限预设：一键批量设开关，手动改后判自定义', () {
+    const base = AgentConfig(maxSteps: 9, exportRoots: <String>['D:\\x']);
+    final readOnly = applyAgentPreset(base, AgentPreset.readOnly);
+    expect(agentPresetOf(readOnly), AgentPreset.readOnly);
+    expect(readOnly.allowReadFolder, isTrue);
+    expect(readOnly.allowSkillDraftWrite, isFalse);
+    expect(readOnly.allowFsExport, isFalse);
+    final standard = applyAgentPreset(base, AgentPreset.standard);
+    expect(agentPresetOf(standard), AgentPreset.standard);
+    expect(standard.allowAppCommands, isTrue);
+    expect(standard.allowWebSearch, isFalse);
+    expect(standard.allowRunSkillScripts, isFalse);
+    final full = applyAgentPreset(base, AgentPreset.full);
+    expect(agentPresetOf(full), AgentPreset.full);
+    expect(full.allowRunSkillScripts, isTrue);
+    expect(full.allowSkillNetwork, isTrue);
+    // 预算、授权目录、写前确认不受档位影响
+    expect(full.maxSteps, 9);
+    expect(full.exportRoots, <String>['D:\\x']);
+    expect(full.confirmBeforeWrite, isTrue);
+    // 手动改一个开关 → 自定义
+    expect(
+      agentPresetOf(standard.copyWith(allowWebSearch: true)),
+      AgentPreset.custom,
     );
   });
 
@@ -131,7 +179,9 @@ AppState _stateFor(
     filePicker: () async => null,
     directoryPicker: (title) async => null,
     dataRootPath: sandbox.path,
-    agentConfigStore: AgentConfigStore(path: p.join(sandbox.path, 'agents.json')),
+    agentConfigStore: AgentConfigStore(
+      path: p.join(sandbox.path, 'agents.json'),
+    ),
     segmentCompleterOverride: complete,
     memoryCompleterOverride: complete,
   );

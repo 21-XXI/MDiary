@@ -1,12 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../core/zip_writer.dart';
 import 'attachment_repository.dart';
 import 'attachment_store.dart';
 import 'entry_repository.dart';
 import 'markdown_document.dart';
 import 'models.dart';
+import 'note_links.dart';
 import 'tag_repository.dart';
 
 class ExportResult {
@@ -15,12 +18,36 @@ class ExportResult {
     required this.entries,
     required this.attachments,
     required this.files,
+    this.notes = 0,
+    this.archivePath,
+    this.archiveBytes = 0,
   });
 
+  /// 落地目录；打包导出时是压缩包所在目录。
   final String directory;
   final int entries;
   final int attachments;
   final List<String> files;
+
+  /// 导出的子笔记数量（`.md` 附件）。
+  final int notes;
+
+  /// 打包导出时的 `.zip` 完整路径；目录导出为 null。
+  final String? archivePath;
+
+  /// 压缩包字节数（目录导出为 0）。
+  final int archiveBytes;
+}
+
+/// 导出树里的一项：归档内相对路径 + 内容。
+class ExportFile {
+  const ExportFile(this.relativePath, this.bytes, {this.modified});
+
+  final String relativePath;
+  final List<int> bytes;
+  final DateTime? modified;
+
+  bool get isMarkdown => relativePath.toLowerCase().endsWith('.md');
 }
 
 class ImportResult {
@@ -72,36 +99,206 @@ class MarkdownIo {
     return file.path;
   }
 
-  /// 整库导出：所有未删除条目 + assets/。
-  Future<ExportResult> exportAll(String targetDir) async {
-    final dir = Directory(targetDir);
-    await dir.create(recursive: true);
-    final all = entries.query();
-    final files = <String>[];
-    var attachmentCount = 0;
-    for (final entry in all) {
-      final assets = await _copyAttachments(entry, dir);
-      attachmentCount += assets.copied;
+  /// 按「年/日期」导出整库的目录树：每篇一个 `.md`，当天附件进
+  /// `<年>/<日期>/assets/`，子笔记进 `<年>/<日期>/notes/`，正文链接一并改写。
+  ///
+  /// 返回的是「相对路径 + 内容」，调用方决定落盘还是打 zip —— 这样压缩包导出
+  /// 不需要先写临时目录再删，也不会因为磁盘权限出半套文件。
+  List<ExportFile> buildDateTree() {
+    final files = <ExportFile>[];
+    final taken = <String>{};
+    for (final entry in entries.query()) {
+      final folder = _dayFolder(entry.entryDate);
+      final relativeBySha = <String, String>{};
+      var touched = false;
+      for (final attachment in attachments.listByEntry(entry.id)) {
+        final bytes = _attachmentBytes(attachment);
+        if (bytes == null) continue;
+        touched = true;
+        final isNote = isNoteAttachment(attachment);
+        final relative = isNote
+            ? _notePath(folder, attachment, taken)
+            : _assetPath(folder, attachment);
+        relativeBySha[attachment.sha256] = relative;
+        if (taken.add(relative)) {
+          files.add(ExportFile(relative, bytes));
+        }
+      }
       final content = buildMarkdownDocument(
         title: entry.title.trim().isEmpty ? '无标题' : entry.title.trim(),
         date: entry.entryDate,
         tags: tags?.tagsOf(entry.id) ?? const <String>[],
-        body: rewriteAssetRefs(entry.bodyMd, assets.names),
+        body: _rewriteRefPaths(entry.bodyMd, relativeBySha),
       );
-      final target = _uniquePath(
-        dir,
-        safeFileName(entry.entryDate, entry.title),
+      final name = safeFileName(entry.entryDate, entry.title);
+      final relative = _uniqueRel('$folder/$name', taken);
+      files.add(
+        ExportFile(
+          relative,
+          utf8.encode(content),
+          modified: touched ? null : entry.updatedAt,
+        ),
       );
-      final file = File(target);
-      await _writeAtomic(file, content);
-      files.add(file.path);
+    }
+    return files;
+  }
+
+  /// 整库导出（目录版）：按日期建好文件夹，落在 [targetDir] 下。
+  Future<ExportResult> exportAll(String targetDir) async {
+    final dir = Directory(targetDir);
+    await dir.create(recursive: true);
+    final tree = buildDateTree();
+    final markdownFiles = <String>[];
+    var entriesCount = 0;
+    var attachments = 0;
+    var notes = 0;
+    for (final item in tree) {
+      final target = File(
+        p.join(dir.path, p.joinAll(item.relativePath.split('/'))),
+      );
+      await target.parent.create(recursive: true);
+      await target.writeAsBytes(item.bytes, flush: true);
+      if (!item.isMarkdown) {
+        attachments++;
+      } else if (item.relativePath.contains('/notes/')) {
+        notes++;
+      } else {
+        entriesCount++;
+        markdownFiles.add(target.path);
+      }
     }
     return ExportResult(
       directory: dir.path,
-      entries: all.length,
-      attachments: attachmentCount,
-      files: files,
+      entries: entriesCount,
+      attachments: attachments,
+      notes: notes,
+      files: markdownFiles,
     );
+  }
+
+  /// 整库导出（压缩包版）：同样的日期树，打成单个 `.zip`。
+  ///
+  /// 归档里带一个顶层目录（默认 `MDiary-导出-<时间戳>`），解压后是一棵干净的树。
+  Future<ExportResult> exportZip(
+    String targetDir, {
+    String? fileName,
+    String? rootFolder,
+  }) async {
+    final dir = Directory(targetDir);
+    await dir.create(recursive: true);
+    final stamp = _stamp(DateTime.now());
+    final name = fileName ?? 'MDiary-导出-$stamp.zip';
+    final archivePath = p.join(dir.path, name);
+    final root = rootFolder ?? p.basenameWithoutExtension(name);
+
+    final tree = buildDateTree();
+    var entriesCount = 0;
+    var notes = 0;
+    var attachments = 0;
+    for (final item in tree) {
+      if (!item.isMarkdown) {
+        attachments++;
+      } else if (item.relativePath.contains('/notes/')) {
+        notes++;
+      } else {
+        entriesCount++;
+      }
+    }
+    final bytes = await ZipWriter.writeFile(
+      archivePath,
+      tree.map(
+        (item) =>
+            ZipEntry(item.relativePath, item.bytes, modified: item.modified),
+      ),
+      rootFolder: root,
+    );
+    return ExportResult(
+      directory: dir.path,
+      entries: entriesCount,
+      attachments: attachments,
+      notes: notes,
+      files: <String>[archivePath],
+      archivePath: archivePath,
+      archiveBytes: bytes,
+    );
+  }
+
+  /// 一天一个文件夹：`2026/2026-12-15`。
+  static String _dayFolder(DateTime date) {
+    final year = date.year.toString().padLeft(4, '0');
+    final month = date.month.toString().padLeft(2, '0');
+    final day = date.day.toString().padLeft(2, '0');
+    return '$year/$year-$month-$day';
+  }
+
+  static String _assetPath(String folder, Attachment attachment) =>
+      '$folder/assets/${readableAssetName(attachment.filename, attachment.sha256)}';
+
+  /// 子笔记写进 `notes/`，文件名尽量保留原名；同一天两篇各带同名子笔记时带 sha 前缀区分。
+  String _notePath(String folder, Attachment attachment, Set<String> taken) {
+    final raw = p.basenameWithoutExtension(
+      attachment.filename.replaceAll(RegExp(r'[\\/]'), '-'),
+    );
+    final cleaned = raw
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1F]'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final clipped = cleaned.length > 40
+        ? cleaned.substring(0, 40).trim()
+        : cleaned;
+    final base = clipped.isEmpty ? '子笔记' : clipped;
+    var candidate = '$folder/notes/$base.md';
+    if (taken.contains(candidate)) {
+      candidate = '$folder/notes/$base-${attachment.sha256.substring(0, 8)}.md';
+    }
+    return candidate;
+  }
+
+  static String _uniqueRel(String relative, Set<String> taken) {
+    if (taken.add(relative)) return relative;
+    final dot = relative.lastIndexOf('.');
+    final stem = dot < 0 ? relative : relative.substring(0, dot);
+    final ext = dot < 0 ? '' : relative.substring(dot);
+    var index = 2;
+    while (true) {
+      final candidate = '$stem-$index$ext';
+      if (taken.add(candidate)) return candidate;
+      index++;
+    }
+  }
+
+  /// 附件字节：v2 起在库里；老数据回落到磁盘缓存。
+  List<int>? _attachmentBytes(Attachment attachment) {
+    final fromDb = attachments.readBlob(attachment.sha256);
+    if (fromDb != null) return fromDb;
+    final path = store.pathFor(
+      attachment.sha256,
+      normalizeExtension(attachment.filename),
+    );
+    if (path == null) return null;
+    final file = File(path);
+    return file.existsSync() ? file.readAsBytesSync() : null;
+  }
+
+  /// 把正文里的 `assets/<sha><ext>` 换成导出树里的相对路径（可能是 `notes/x.md`）。
+  static String _rewriteRefPaths(
+    String body,
+    Map<String, String> relativeBySha,
+  ) {
+    if (relativeBySha.isEmpty) return body;
+    return body.replaceAllMapped(
+      RegExp(r'assets/([0-9a-fA-F]{64})(\.[A-Za-z0-9]+)?'),
+      (match) {
+        final relative = relativeBySha[match.group(1)!.toLowerCase()];
+        return relative ?? match.group(0)!;
+      },
+    );
+  }
+
+  static String _stamp(DateTime now) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${now.year}${two(now.month)}${two(now.day)}-'
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}';
   }
 
   /// 导出附件到 `assets/`，返回「sha256 → 导出文件名」映射，用来改写正文引用。
@@ -345,6 +542,7 @@ class MarkdownIo {
     }
     return result;
   }
+
   /// 原子写：先写 `.tmp` 再改名，避免导出中途崩溃留下半截 .md。
   static Future<void> _writeAtomic(File file, String content) async {
     final temp = File('${file.path}.tmp');
@@ -353,7 +551,8 @@ class MarkdownIo {
     await temp.rename(file.path);
   }
 
-  static String _decodeRef(String rawRef) {    var value = rawRef;
+  static String _decodeRef(String rawRef) {
+    var value = rawRef;
     if (value.startsWith('<') && value.endsWith('>')) {
       value = value.substring(1, value.length - 1);
     }

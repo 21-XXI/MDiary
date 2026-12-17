@@ -12,6 +12,7 @@ import '../data/tag_repository.dart';
 import 'agent_loop.dart';
 import 'answer.dart';
 import 'chat.dart';
+import 'llama_client.dart';
 import 'rag_service.dart';
 import 'study_planner.dart';
 import 'web_tools.dart' as web;
@@ -52,7 +53,7 @@ class McpServer {
   /// 联网搜索工具（web_search/save_material）默认关闭；agents.json allow_web_search。
   final bool allowWeb;
 
-  /// ask_diary / agent_ask 用的模型（默认本地 Ollama）；测试可注入。
+  /// ask_diary / agent_ask 用的模型（默认内置引擎）；测试可注入。
   final Answerer? answerer;
   final Future<String> Function(String prompt)? completer;
 
@@ -77,9 +78,7 @@ class McpServer {
       return id == null ? null : _error(id, -32600, 'Invalid Request');
     }
     final params = message['params'];
-    final args = params is Map<String, Object?>
-        ? params
-        : <String, Object?>{};
+    final args = params is Map<String, Object?> ? params : <String, Object?>{};
 
     switch (method) {
       case 'initialize':
@@ -109,7 +108,9 @@ class McpServer {
       case 'tools/call':
         return _callTool(id, args);
       default:
-        return id == null ? null : _error(id, -32601, 'Method not found: $method');
+        return id == null
+            ? null
+            : _error(id, -32601, 'Method not found: $method');
     }
   }
 
@@ -292,16 +293,15 @@ class McpServer {
   }
 
   /// 兼容旧调用：DuckDuckGo HTML 解析（现在委托 web_tools 的同一实现）。
-  static List<Map<String, String>> parseDuckDuckGo(String html) => <
-    Map<String, String>
-  >[
-    for (final hit in web.parseDuckDuckGo(html))
-      <String, String>{
-        'url': hit.url,
-        'title': hit.title,
-        'snippet': hit.snippet,
-      },
-  ];
+  static List<Map<String, String>> parseDuckDuckGo(String html) =>
+      <Map<String, String>>[
+        for (final hit in web.parseDuckDuckGo(html))
+          <String, String>{
+            'url': hit.url,
+            'title': hit.title,
+            'snippet': hit.snippet,
+          },
+      ];
 
   /// 抓单页正文：与 `/资料` 组稿走同一套 `web.fetchWebText`（含反爬占位判定）。
   Future<String> _webFetch(Map<String, Object?> args) async {
@@ -345,7 +345,9 @@ class McpServer {
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final folder = Directory(p.join(_dataRoot, 'materials', '$stamp'));
     folder.createSync(recursive: true);
-    final file = File(p.join(folder.path, safe.endsWith('.md') ? safe : '$safe.md'));
+    final file = File(
+      p.join(folder.path, safe.endsWith('.md') ? safe : '$safe.md'),
+    );
     file.writeAsStringSync(text, flush: true);
     return jsonEncode(<String, Object?>{
       'path': file.path,
@@ -369,7 +371,9 @@ class McpServer {
     }
     final planner = StudyPlanner(
       complete:
-          completer ?? (prompt) => (answerer ?? OllamaAnswerer()).complete(prompt),
+          completer ??
+          (prompt) =>
+              (answerer ?? LlamaAnswerer(model: 'qwen3-8b')).complete(prompt),
     );
     final plan = await planner.plan(
       directory: folder is String ? folder : null,
@@ -402,7 +406,11 @@ class McpServer {
           mime: 'application/octet-stream',
           sizeBytes: blob.sizeBytes,
         );
-        body = '${body.trimRight()}\n\n![$name](assets/${blob.sha256}${blob.ext})';
+        // 图片才嵌入；非图片用链接，渲染端按文件卡片显示。
+        final ref = 'assets/${blob.sha256}${blob.ext}';
+        body = isImageFileName(name)
+            ? '${body.trimRight()}\n\n![$name]($ref)'
+            : '${body.trimRight()}\n\n[$name]($ref)';
       }
       for (final note in day.notes) {
         final blob = await store.storeBytes(
@@ -451,7 +459,7 @@ class McpServer {
     }
     final reply = await RagChat(
       search: (query, k) => service.search(query, k: k),
-      answerer: answerer ?? OllamaAnswerer(),
+      answerer: answerer ?? LlamaAnswerer(model: 'qwen3-8b'),
     ).ask(question: question.trim());
     final buffer = StringBuffer();
     await for (final chunk in reply.answer) {
@@ -471,7 +479,9 @@ class McpServer {
       throw McpToolError('question 必填（非空字符串）');
     }
     final complete =
-        completer ?? (prompt) => (answerer ?? OllamaAnswerer()).complete(prompt);
+        completer ??
+        (prompt) =>
+            (answerer ?? LlamaAnswerer(model: 'qwen3-8b')).complete(prompt);
     try {
       return await runAgentLoop(
         complete: complete,
@@ -617,8 +627,7 @@ class McpServer {
       'sha256': att.sha256,
       'ref': att.relativeRef,
       'cache_path': cachePath,
-      if (cachePath == null)
-        'note': '缓存缺失且无法重建（字节缺失或目录不可写）',
+      if (cachePath == null) 'note': '缓存缺失且无法重建（字节缺失或目录不可写）',
     });
   }
 
@@ -661,8 +670,7 @@ class McpServer {
   }
 
   static DateTime _parseDate(Object? value, String field) {
-    if (value is! String ||
-        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+    if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
       throw McpToolError('$field 必须是 YYYY-MM-DD');
     }
     final parsed = DateTime.tryParse(value);
@@ -672,8 +680,10 @@ class McpServer {
 
   // ─────────────────────────── 协议辅助 ───────────────────────────
 
-  static Map<String, Object?> _result(Object? id, Map<String, Object?> result) =>
-      <String, Object?>{'jsonrpc': '2.0', 'id': id, 'result': result};
+  static Map<String, Object?> _result(
+    Object? id,
+    Map<String, Object?> result,
+  ) => <String, Object?>{'jsonrpc': '2.0', 'id': id, 'result': result};
 
   static Map<String, Object?> _error(Object? id, int code, String message) =>
       <String, Object?>{
@@ -717,7 +727,7 @@ class McpServer {
       'annotations': <String, Object?>{'readOnlyHint': true},
       'description':
           '综合回答：先混合检索再让模型带引用作答（JSON：answer/queries/sources）。'
-          '需要本机 Ollama 交互模型；比 search_diary 慢但直接给结论。',
+          '需要内置引擎对话模型；比 search_diary 慢但直接给结论。',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
@@ -750,7 +760,10 @@ class McpServer {
           'properties': <String, Object?>{
             'title': <String, Object?>{'type': 'string'},
             'body': <String, Object?>{'type': 'string'},
-            'date': <String, Object?>{'type': 'string', 'description': 'YYYY-MM-DD'},
+            'date': <String, Object?>{
+              'type': 'string',
+              'description': 'YYYY-MM-DD',
+            },
           },
         },
       },
@@ -812,7 +825,10 @@ class McpServer {
               'type': 'string',
               'description': 'mdiary-todo / mdiary-ledger / mdiary-reading',
             },
-            'index': <String, Object?>{'type': 'integer', 'description': '默认 0'},
+            'index': <String, Object?>{
+              'type': 'integer',
+              'description': '默认 0',
+            },
             'json': <String, Object?>{'type': 'string'},
           },
           'required': <String>['entry_id', 'lang', 'json'],
@@ -830,7 +846,10 @@ class McpServer {
           'type': 'object',
           'properties': <String, Object?>{
             'query': <String, Object?>{'type': 'string'},
-            'k': <String, Object?>{'type': 'integer', 'description': '1–20，默认 8'},
+            'k': <String, Object?>{
+              'type': 'integer',
+              'description': '1–20，默认 8',
+            },
             'with_text': <String, Object?>{'type': 'boolean'},
           },
           'required': <String>['query'],
@@ -872,95 +891,102 @@ class McpServer {
     ],
   ];
 
-  static const List<Map<String, Object?>> _readDescriptors = <Map<String, Object?>>[
-    <String, Object?>{
-      'name': 'search_diary',
-      'annotations': <String, Object?>{'readOnlyHint': true},
-      'description':
-          '混合检索日记与附件（向量 + 关键词 RRF 融合）。返回命中切片：'
-          '日期、标题、片段、分数、entryId/attachmentId。'
-          '本地 embedding 模型不可用时自动退化为关键词检索。',
-      'inputSchema': <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'query': <String, Object?>{
-            'type': 'string',
-            'description': '检索词（中文可用）',
-          },
-          'k': <String, Object?>{
-            'type': 'integer',
-            'description': '返回条数，默认 5，范围 1–50',
-          },
-        },
-        'required': <String>['query'],
-      },
-    },
-    <String, Object?>{
-      'name': 'get_entry',
-      'annotations': <String, Object?>{'readOnlyHint': true},
-      'description':
-          '取单篇日记全文（JSON：标题/正文 Markdown/日期/标签/附件列表）。'
-          'id 与 date 二选一；date 返回当天最近更新的一篇（主文件）。回收站条目不可见。',
-      'inputSchema': <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'id': <String, Object?>{'type': 'string', 'description': '条目 id'},
-          'date': <String, Object?>{
-            'type': 'string',
-            'description': '日记归属日，YYYY-MM-DD',
+  static const List<Map<String, Object?>> _readDescriptors =
+      <Map<String, Object?>>[
+        <String, Object?>{
+          'name': 'search_diary',
+          'annotations': <String, Object?>{'readOnlyHint': true},
+          'description':
+              '混合检索日记与附件（向量 + 关键词 RRF 融合）。返回命中切片：'
+              '日期、标题、片段、分数、entryId/attachmentId。'
+              '本地 embedding 模型不可用时自动退化为关键词检索。',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'query': <String, Object?>{
+                'type': 'string',
+                'description': '检索词（中文可用）',
+              },
+              'k': <String, Object?>{
+                'type': 'integer',
+                'description': '返回条数，默认 5，范围 1–50',
+              },
+            },
+            'required': <String>['query'],
           },
         },
-      },
-    },
-    <String, Object?>{
-      'name': 'get_attachment',
-      'annotations': <String, Object?>{'readOnlyHint': true},
-      'description':
-          '取附件元数据与本地缓存路径（JSON）。不返回字节；'
-          'cache_path 可直接交给系统默认程序打开。缓存缺失时会从库内字节重建。',
-      'inputSchema': <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'id': <String, Object?>{
-            'type': 'string',
-            'description': '附件 id（来自 get_entry / search_diary）',
+        <String, Object?>{
+          'name': 'get_entry',
+          'annotations': <String, Object?>{'readOnlyHint': true},
+          'description':
+              '取单篇日记全文（JSON：标题/正文 Markdown/日期/标签/附件列表）。'
+              'id 与 date 二选一；date 返回当天最近更新的一篇（主文件）。回收站条目不可见。',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'id': <String, Object?>{'type': 'string', 'description': '条目 id'},
+              'date': <String, Object?>{
+                'type': 'string',
+                'description': '日记归属日，YYYY-MM-DD',
+              },
+            },
           },
         },
-        'required': <String>['id'],
-      },
-    },
-    <String, Object?>{
-      'name': 'get_soul',
-      'annotations': <String, Object?>{'readOnlyHint': true},
-      'description':
-          '返回灵魂档案 rag/soul.md 全文（Markdown，≤8KB）：'
-          '「这个人和这个库」的固定上下文，适合作为系统提示词。',
-      'inputSchema': <String, Object?>{'type': 'object', 'properties': <String, Object?>{}},
-    },
-    <String, Object?>{
-      'name': 'get_daily_report',
-      'annotations': <String, Object?>{'readOnlyHint': true},
-      'description':
-          '返回某天的日报全文（Markdown，三段式：今天写了什么/关键点待办/一句话总结）。'
-          '优先读索引库 report 表，回落到 rag/reports/<date>.md 文件。',
-      'inputSchema': <String, Object?>{
-        'type': 'object',
-        'properties': <String, Object?>{
-          'date': <String, Object?>{
-            'type': 'string',
-            'description': '日报日期，YYYY-MM-DD',
+        <String, Object?>{
+          'name': 'get_attachment',
+          'annotations': <String, Object?>{'readOnlyHint': true},
+          'description':
+              '取附件元数据与本地缓存路径（JSON）。不返回字节；'
+              'cache_path 可直接交给系统默认程序打开。缓存缺失时会从库内字节重建。',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': '附件 id（来自 get_entry / search_diary）',
+              },
+            },
+            'required': <String>['id'],
           },
         },
-        'required': <String>['date'],
-      },
-    },
-    <String, Object?>{
-      'name': 'list_tags',
-      'annotations': <String, Object?>{'readOnlyHint': true},
-      'description': '返回全部标签及篇数（JSON，按篇数降序）。',
-      'inputSchema': <String, Object?>{'type': 'object', 'properties': <String, Object?>{}},
-    },
-  ];
+        <String, Object?>{
+          'name': 'get_soul',
+          'annotations': <String, Object?>{'readOnlyHint': true},
+          'description':
+              '返回灵魂档案 rag/soul.md 全文（Markdown，≤8KB）：'
+              '「这个人和这个库」的固定上下文，适合作为系统提示词。',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{},
+          },
+        },
+        <String, Object?>{
+          'name': 'get_daily_report',
+          'annotations': <String, Object?>{'readOnlyHint': true},
+          'description':
+              '返回某天的日报全文（Markdown，三段式：今天写了什么/关键点待办/一句话总结）。'
+              '优先读索引库 report 表，回落到 rag/reports/<date>.md 文件。',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'date': <String, Object?>{
+                'type': 'string',
+                'description': '日报日期，YYYY-MM-DD',
+              },
+            },
+            'required': <String>['date'],
+          },
+        },
+        <String, Object?>{
+          'name': 'list_tags',
+          'annotations': <String, Object?>{'readOnlyHint': true},
+          'description': '返回全部标签及篇数（JSON，按篇数降序）。',
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{},
+          },
+        },
+      ];
 }
 
 /// 工具级错误：以 isError 结果返回给 agent（不是协议错误）。

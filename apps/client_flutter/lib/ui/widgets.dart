@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../core/bigram.dart';
 import '../core/formatters.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
@@ -15,6 +16,8 @@ class EntryListTile extends StatelessWidget {
     this.tags = const <String>[],
     this.onMenu,
     this.query = '',
+    this.previewNoteName,
+    this.previewNoteText,
   });
 
   final Entry entry;
@@ -31,6 +34,12 @@ class EntryListTile extends StatelessWidget {
   /// 当前搜索词：命中的部分在标题/摘要里高亮。
   final String query;
 
+  /// 搜索命中来自子笔记时：那篇子笔记的文件名（显示「子笔记：名字」标签）。
+  final String? previewNoteName;
+
+  /// 搜索命中来自子笔记时：那篇子笔记的正文，摘要从它里面截。
+  final String? previewNoteText;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -38,7 +47,7 @@ class EntryListTile extends StatelessWidget {
     final title = entry.title.trim().isEmpty
         ? deriveTitleFromBody(entry.bodyMd)
         : entry.title.trim();
-    final preview = _previewOf(entry.bodyMd);
+    final preview = _previewOf(previewNoteText ?? entry.bodyMd, query: query);
     return Material(
       color: selected
           ? scheme.primaryContainer.withValues(alpha: 0.55)
@@ -104,6 +113,31 @@ class EntryListTile extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 3),
+              if (previewNoteName != null && previewNoteName!.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.description_outlined,
+                        size: 11,
+                        color: scheme.tertiary,
+                      ),
+                      const SizedBox(width: 3),
+                      Expanded(
+                        child: Text(
+                          '子笔记：${previewNoteName!.trim()}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.tertiary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               _highlighted(
                 context,
                 preview.isEmpty ? '（空白）' : preview,
@@ -183,23 +217,53 @@ class EntryListTile extends StatelessWidget {
       color: scheme.onTertiaryContainer,
       fontWeight: FontWeight.w700,
     );
+    // 多关键词：每个词都高亮（"杭州 下雨" 两处都亮），重叠区间合并。
     final lower = text.toLowerCase();
-    final target = needle.toLowerCase();
+    final ranges = <(int, int)>[];
+    for (final term in queryHighlightTerms(query)) {
+      final target = term.toLowerCase();
+      if (target.isEmpty) continue;
+      var from = 0;
+      while (true) {
+        final index = lower.indexOf(target, from);
+        if (index < 0) break;
+        ranges.add((index, index + target.length));
+        from = index + target.length;
+      }
+    }
+    if (ranges.isEmpty) {
+      return Text(
+        text,
+        maxLines: maxLines,
+        overflow: TextOverflow.ellipsis,
+        style: style,
+      );
+    }
+    ranges.sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(int, int)>[];
+    for (final range in ranges) {
+      if (merged.isNotEmpty && range.$1 <= merged.last.$2) {
+        final last = merged.removeLast();
+        merged.add((last.$1, range.$2 > last.$2 ? range.$2 : last.$2));
+      } else {
+        merged.add(range);
+      }
+    }
     final spans = <InlineSpan>[];
     var start = 0;
-    while (true) {
-      final index = lower.indexOf(target, start);
-      if (index < 0) break;
-      if (index > start) {
-        spans.add(TextSpan(text: text.substring(start, index), style: style));
+    for (final range in merged) {
+      if (range.$1 > start) {
+        spans.add(
+          TextSpan(text: text.substring(start, range.$1), style: style),
+        );
       }
       spans.add(
         TextSpan(
-          text: text.substring(index, index + target.length),
+          text: text.substring(range.$1, range.$2),
           style: (style ?? const TextStyle()).merge(highlight),
         ),
       );
-      start = index + target.length;
+      start = range.$2;
     }
     if (start < text.length) {
       spans.add(TextSpan(text: text.substring(start), style: style));
@@ -211,13 +275,29 @@ class EntryListTile extends StatelessWidget {
     );
   }
 
-  static String _previewOf(String body) {
-    return body
+  /// 列表摘要：搜索时以第一个命中词为中心截一段上下文，而不是永远展示开头。
+  static String _previewOf(String body, {String query = ''}) {
+    final flat = body
         .replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), '[图片]')
         .replaceAll(RegExp(r'\[([^\]]*)\]\([^)]*\)'), r'$1')
         .replaceAll(RegExp(r'[#>*_`~]'), '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+    if (query.trim().isEmpty || flat.isEmpty) return flat;
+    final lower = flat.toLowerCase();
+    var hit = -1;
+    for (final term in queryHighlightTerms(query)) {
+      final index = lower.indexOf(term.toLowerCase());
+      if (index >= 0 && (hit < 0 || index < hit)) hit = index;
+    }
+    if (hit < 0) return flat;
+    const before = 20;
+    const window = 100;
+    final start = hit - before < 0 ? 0 : hit - before;
+    final end = start + window > flat.length ? flat.length : start + window;
+    final head = start > 0 ? '…' : '';
+    final tail = end < flat.length ? '…' : '';
+    return '$head${flat.substring(start, end)}$tail';
   }
 }
 

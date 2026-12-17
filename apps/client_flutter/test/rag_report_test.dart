@@ -163,6 +163,33 @@ void main() {
     expect(reportFile(DateTime(2026, 11, 5)).existsSync(), isTrue);
   }, skip: skip);
 
+  test('backfill 进度可观测，取消后停在当天', () async {
+    entries.create(
+      deviceId: 'd',
+      date: DateTime(2026, 11, 1),
+      title: '起点',
+      body: '正文。',
+    );
+    final job = jobWith(FakeSummarizer());
+    final seen = <int>[];
+    var totals = 0;
+    var stop = false;
+    final run = await job.backfill(
+      onProgress: (done, total, day) {
+        seen.add(done);
+        totals = total;
+        if (done >= 2) stop = true;
+      },
+      shouldCancel: () => stop,
+    );
+
+    expect(totals, 5, reason: '11-01 到 11-05 共 5 天');
+    expect(seen.first, 0);
+    expect(run.cancelled, isTrue);
+    expect(run.generated + run.skipped, lessThan(5));
+    expect(reportFile(DateTime(2026, 11, 5)).existsSync(), isFalse);
+  }, skip: skip);
+
   test('连续空日会在日报里提示', () async {
     entries.create(
       deviceId: 'd',

@@ -17,7 +17,6 @@ import 'package:mdiary/rag/agent_run.dart';
 import 'package:mdiary/rag/cloud_client.dart';
 import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/model_runtime.dart';
-import 'package:mdiary/rag/rag_settings.dart';
 
 Future<void> main(List<String> args) async {
   var json = false;
@@ -302,7 +301,6 @@ Future<void> _cloud401() async {
         roleProfiles: const <ModelRole, String>{ModelRole.chat: 'p1'},
         fallbackRoles: const <ModelRole, String>{ModelRole.chat: 'p2'},
       ),
-      settings: const RagSettings(),
       decrypt: (cipher) => cipher.isEmpty ? null : 'sk-eval',
       statsPath: '${dir.path}${Platform.pathSeparator}model_stats.jsonl',
     );

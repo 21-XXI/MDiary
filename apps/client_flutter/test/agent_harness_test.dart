@@ -8,7 +8,6 @@ import 'package:mdiary/rag/agent_config.dart';
 import 'package:mdiary/rag/agent_run.dart';
 import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/model_runtime.dart';
-import 'package:mdiary/rag/rag_settings.dart';
 import 'package:path/path.dart' as p;
 
 /// 假主机：记录调用，返回固定结构。
@@ -18,7 +17,10 @@ class _FakeHost implements AppCommandHost {
   bool failReindex = false;
 
   @override
-  Future<List<Map<String, Object?>>> commandSearch(String query, {int k = 8}) async {
+  Future<List<Map<String, Object?>>> commandSearch(
+    String query, {
+    int k = 8,
+  }) async {
     calls.add('search');
     lastArgs['query'] = query;
     lastArgs['k'] = k;
@@ -43,7 +45,10 @@ class _FakeHost implements AppCommandHost {
   }
 
   @override
-  Future<Map<String, Object?>> commandReport({DateTime? date, bool force = false}) async {
+  Future<Map<String, Object?>> commandReport({
+    DateTime? date,
+    bool force = false,
+  }) async {
     calls.add('report');
     lastArgs['date'] = date?.toIso8601String();
     return <String, Object?>{'ok': true, 'summary': '日报已生成'};
@@ -72,11 +77,11 @@ void main() {
   group('ToolRegistry', () {
     test('权限域决定可用工具，破坏性工具永不进循环', () {
       final registry = ToolRegistry.standard();
-      const off = AgentConfig(allowSearchDiary: true);
+      const off = AgentConfig(allowSearchDiary: true, allowAppCommands: false);
       final offAllowed = registry.allowedFor(off);
       expect(offAllowed, contains('search_diary'));
       expect(offAllowed, contains('get_soul'));
-      expect(offAllowed, isNot(contains('app_daily')), reason: '软件命令默认关');
+      expect(offAllowed, isNot(contains('app_daily')), reason: '软件命令显式关');
       expect(offAllowed, isNot(contains('save_material')), reason: '有副作用');
 
       const on = AgentConfig(
@@ -106,25 +111,37 @@ void main() {
       expect(hint, isNot(contains('search_diary')), reason: '基础三件套单独写');
       expect(hint, isNot(contains('save_material')));
 
-      const readonly = AgentConfig(allowSearchDiary: true);
+      const readonly = AgentConfig(
+        allowSearchDiary: true,
+        allowAppCommands: false,
+      );
       final readonlyHint = registry.protocolHint(registry.allowedFor(readonly));
       expect(readonlyHint, isNot(contains('web_')));
-      expect(readonlyHint, isNot(contains('app_daily')), reason: '写命令默认关');
+      expect(readonlyHint, isNot(contains('app_daily')), reason: '写命令显式关');
     });
 
     test('schema 校验：必填、类型、范围', () {
       final registry = ToolRegistry.standard();
-      expect(registry.validate('search_diary', <String, Object?>{}), '缺少参数 query');
+      expect(
+        registry.validate('search_diary', <String, Object?>{}),
+        '缺少参数 query',
+      );
       expect(
         registry.validate('search_diary', <String, Object?>{'query': 1}),
         '参数 query 应为 string',
       );
       expect(
-        registry.validate('search_diary', <String, Object?>{'query': 'x', 'k': 99}),
+        registry.validate('search_diary', <String, Object?>{
+          'query': 'x',
+          'k': 99,
+        }),
         '参数 k 不能大于 20',
       );
       expect(
-        registry.validate('search_diary', <String, Object?>{'query': 'x', 'k': 5}),
+        registry.validate('search_diary', <String, Object?>{
+          'query': 'x',
+          'k': 5,
+        }),
         isNull,
       );
       expect(
@@ -136,9 +153,14 @@ void main() {
 
     test('descriptor 带 inputSchema 与 readOnlyHint', () {
       final registry = ToolRegistry.standard();
-      final search = registry.descriptors.firstWhere((d) => d['name'] == 'search_diary');
+      final search = registry.descriptors.firstWhere(
+        (d) => d['name'] == 'search_diary',
+      );
       expect(search['inputSchema'], isA<Map<String, Object?>>());
-      expect((search['annotations']! as Map<String, Object?>)['readOnlyHint'], isTrue);
+      expect(
+        (search['annotations']! as Map<String, Object?>)['readOnlyHint'],
+        isTrue,
+      );
     });
   });
 
@@ -156,7 +178,11 @@ void main() {
       expect(
         () => tokens.allowStep(),
         throwsA(
-          isA<AgentError>().having((e) => e.message, 'message', contains('tokens')),
+          isA<AgentError>().having(
+            (e) => e.message,
+            'message',
+            contains('tokens'),
+          ),
         ),
       );
 
@@ -165,7 +191,9 @@ void main() {
       now = now.add(const Duration(seconds: 6));
       expect(
         () => clocked.allowStep(),
-        throwsA(isA<AgentError>().having((e) => e.message, 'message', contains('秒'))),
+        throwsA(
+          isA<AgentError>().having((e) => e.message, 'message', contains('秒')),
+        ),
       );
     });
 
@@ -266,10 +294,8 @@ void main() {
     });
 
     test('结果 JSON 是 headless 的输出形状', () async {
-      final result = await AppCommands(_FakeHost()).run(
-        'app_status',
-        <String, Object?>{},
-      );
+      final result = await AppCommands(_FakeHost())
+          .run('app_status', <String, Object?>{});
       final json = result.toJson();
       expect(json['command'], 'app_status');
       expect(json['ok'], isTrue);
@@ -281,7 +307,9 @@ void main() {
   group('AgentConfig v2', () {
     test('导出根：去重、防目录穿越、可撤销', () {
       final root = p.join(Directory.systemTemp.path, 'export_root');
-      final config = const AgentConfig().withExportRoot(root).withExportRoot(root);
+      final config = const AgentConfig()
+          .withExportRoot(root)
+          .withExportRoot(root);
       expect(config.exportRoots.length, 1);
       expect(config.canExportTo(p.join(root, 'a', 'b.md')), isTrue);
       expect(config.canExportTo(root), isTrue);
@@ -289,9 +317,9 @@ void main() {
       expect(config.canExportTo(p.join('${root}_bak', 'x.md')), isFalse);
       expect(config.withoutExportRoot(root).exportRoots, isEmpty);
       expect(
-        const AgentConfig(allowFsExport: false).withExportRoot(root).canExportTo(
-          p.join(root, 'a.md'),
-        ),
+        const AgentConfig(allowFsExport: false)
+            .withExportRoot(root)
+            .canExportTo(p.join(root, 'a.md')),
         isFalse,
       );
     });
@@ -305,7 +333,11 @@ void main() {
       expect(legacy.allowWebSearch, isTrue);
       expect(legacy.maxTokens, 30000);
       expect(legacy.maxMs, 180000);
-      expect(legacy.allowAppCommands, isFalse);
+      expect(
+        legacy.allowAppCommands,
+        isTrue,
+        reason: '缺键按标准助手默认（2026-12-17 起）',
+      );
       expect(legacy.exportRoots, isEmpty);
       expect(legacy.toJson()['version'], 2);
     });
@@ -365,7 +397,6 @@ void main() {
       );
       final runtime = ModelRuntime(
         registry: ModelRegistry(),
-        settings: const RagSettings(),
         statsPath: stats.path,
       );
       final health = runtime.health();

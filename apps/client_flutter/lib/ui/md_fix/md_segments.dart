@@ -26,6 +26,9 @@ class MdSegment {
     this.calloutTitle,
     this.calloutBody,
     this.calloutFolded = false,
+    this.calloutAi = false,
+    this.sourceStart = -1,
+    this.sourceEnd = -1,
     this.codeLang,
     this.headingLevel = 0,
     this.headingText,
@@ -33,39 +36,106 @@ class MdSegment {
     this.embedSize,
   });
 
-  MdSegment.text(String value) : this(kind: MdSegmentKind.text, text: value);
-  MdSegment.math(String tex) : this(kind: MdSegmentKind.math, tex: tex);
-  MdSegment.mermaid(String source) : this(kind: MdSegmentKind.mermaid, source: source);
-  MdSegment.embed(String slug, {String? size})
-    : this(kind: MdSegmentKind.embed, slug: slug, embedSize: size);
-  MdSegment.module(String lang, String content, int index)
-    : this(
-        kind: MdSegmentKind.module,
-        moduleLang: lang,
-        moduleContent: content,
-        moduleIndex: index,
-      );
+  MdSegment.text(
+    String value, {
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.text,
+         text: value,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
+  MdSegment.math(
+    String tex, {
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.math,
+         tex: tex,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
+  MdSegment.mermaid(
+    String source, {
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.mermaid,
+         source: source,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
+  MdSegment.embed(
+    String slug, {
+    String? size,
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.embed,
+         slug: slug,
+         embedSize: size,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
+  MdSegment.module(
+    String lang,
+    String content,
+    int index, {
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.module,
+         moduleLang: lang,
+         moduleContent: content,
+         moduleIndex: index,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
   MdSegment.callout({
     required String type,
     required String body,
     String title = '',
     bool folded = false,
+    bool ai = false,
+    int sourceStart = -1,
+    int sourceEnd = -1,
   }) : this(
          kind: MdSegmentKind.callout,
          calloutType: type,
          calloutTitle: title,
          calloutBody: body,
          calloutFolded: folded,
+         calloutAi: ai,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
        );
-  MdSegment.code(String lang, String source)
-    : this(kind: MdSegmentKind.code, codeLang: lang, source: source);
-  MdSegment.heading(int level, String text, String slug)
-    : this(
-        kind: MdSegmentKind.heading,
-        headingLevel: level,
-        headingText: text,
-        headingSlug: slug,
-      );
+  MdSegment.code(
+    String lang,
+    String source, {
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.code,
+         codeLang: lang,
+         source: source,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
+  MdSegment.heading(
+    int level,
+    String text,
+    String slug, {
+    int sourceStart = -1,
+    int sourceEnd = -1,
+  }) : this(
+         kind: MdSegmentKind.heading,
+         headingLevel: level,
+         headingText: text,
+         headingSlug: slug,
+         sourceStart: sourceStart,
+         sourceEnd: sourceEnd,
+       );
 
   final MdSegmentKind kind;
   final String? text;
@@ -79,6 +149,13 @@ class MdSegment {
   final String? calloutTitle;
   final String? calloutBody;
   final bool calloutFolded;
+
+  /// AI 生成的便签（源码前缀 `ai-`，例如 `[!ai-plan]`）。
+  final bool calloutAi;
+
+  /// 该片段在原文里的字符区间（起含止不含）；未记录为 -1。
+  final int sourceStart;
+  final int sourceEnd;
 
   /// 代码块语言（无标记时为空串）。
   final String? codeLang;
@@ -127,7 +204,44 @@ bool fenceCloseOf(String line, FenceInfo open) {
 }
 
 final RegExp _calloutHead = RegExp(r'^>\s*\[!([A-Za-z][A-Za-z0-9_-]*)\]([+-]?)\s*(.*)$');
-final RegExp _atxHeading = RegExp(r'^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$');
+// 允许空标题（`#` / `## ` 独占一行）：它们是独立块，不能再并进正文段。
+final RegExp _atxHeading = RegExp(r'^ {0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$');
+final RegExp _listItemLine = RegExp(r'^([-*+]|\d+[.)])(\s|$)');
+final RegExp _thematicBreak = RegExp(r'^([-*_])(\s*\1){2,}$');
+final RegExp _linkRefDef = RegExp(r'^\[[^\]]+\]:');
+
+/// 这一行属于哪种块级结构；空行处用它判断要不要把上一块落盘。
+///
+/// - `para`：普通段落
+/// - `list` / `quote` / `table` / `html` / `divider`：各自的结构块
+/// - `null`：空行、缩进续行（列表/代码续行）、链接/脚注引用定义，
+///   以及主循环会单独处理的块首行
+///
+/// 链接/脚注引用定义（`[^1]: …`）必须和引用它的段落留在同一块里，
+/// 否则整块交给渲染器时脚注对不上号。
+///
+/// 为什么按「种类」而不是逐行判断：松散列表（`- a` 空行 `- b`）和跨段引用
+/// （`> a` 空行 `> b`）必须留在同一块里；而段落↔列表、列表↔引用这类换种类
+/// 的边界要拆开，才能在它们之间悬停插入。
+String? _lineGenre(String line) {
+  final trimmedLeft = line.trimLeft();
+  if (trimmedLeft.isEmpty) return null;
+  if (line.length - trimmedLeft.length >= 2) return null; // 缩进续行
+  if (trimmedLeft.startsWith('>')) return 'quote';
+  if (_listItemLine.hasMatch(trimmedLeft)) return 'list';
+  if (trimmedLeft.startsWith('|')) return 'table';
+  if (trimmedLeft.startsWith('<')) return 'html';
+  if (_thematicBreak.hasMatch(trimmedLeft)) return 'divider';
+  if (_linkRefDef.hasMatch(trimmedLeft)) return null; // 跟引用它的段落同块
+  if (fenceOpenOf(line) != null ||
+      _atxHeading.firstMatch(line) != null ||
+      trimmedLeft == r'$$' ||
+      (trimmedLeft.startsWith('![[') && trimmedLeft.endsWith(']]')) ||
+      _calloutHead.firstMatch(trimmedLeft) != null) {
+    return null; // 独立块，主循环自己成段
+  }
+  return 'para';
+}
 
 /// ATX 标题 → slug（GitHub / Obsidian 常见口径）：
 /// 小写、去掉标点只留文字数字与中日韩字符、空白折成单个 `-`。
@@ -149,15 +263,39 @@ List<MdSegment> splitMdSegments(
   bool stripComments = true,
 }) {
   final lines = data.split('\n');
+  final lineStarts = <int>[0];
+  for (var cursor = 0; cursor < data.length; cursor++) {
+    if (data.codeUnitAt(cursor) == 0x0A) lineStarts.add(cursor + 1);
+  }
   final segments = <MdSegment>[];
   final buffer = StringBuffer();
   var moduleIndex = 0;
+  var textStart = -1;
+  var textGenre = '';
 
-  void flushText() {
+  void appendText(String value, int offset) {
+    if (buffer.isEmpty) {
+      textStart = offset;
+      textGenre = _lineGenre(value) ?? 'para';
+    }
+    buffer.writeln(value);
+  }
+
+  void flushText([int? endOffset]) {
     var text = buffer.toString();
     if (stripComments) text = stripMdComments(text);
-    if (text.trim().isNotEmpty) segments.add(MdSegment.text(text));
+    if (text.trim().isNotEmpty) {
+      segments.add(
+        MdSegment.text(
+          text,
+          sourceStart: textStart,
+          sourceEnd: endOffset ?? data.length,
+        ),
+      );
+    }
     buffer.clear();
+    textStart = -1;
+    textGenre = '';
   }
 
   /// 从 [i] 之后收集围栏内容直到闭合，返回内容行与新的下标。
@@ -180,18 +318,54 @@ List<MdSegment> splitMdSegments(
     final line = lines[i];
     final trimmed = line.trim();
 
+    // 0) 段落级拆分：空行两侧换了块种类（段落↔列表/引用等）、或两侧都是
+    // 普通段落时，把上一段落盘——相邻段落各自独立成块，渲染视图里就能在
+    // 任意两段之间悬停插入；松散列表 / 跨段引用仍留在同一块里。
+    if (trimmed.isEmpty && buffer.isNotEmpty) {
+      var j = i + 1;
+      while (j < lines.length && lines[j].trim().isEmpty) {
+        j++;
+      }
+      if (j < lines.length) {
+        final nextGenre = _lineGenre(lines[j]);
+        if (nextGenre != null &&
+            (nextGenre != textGenre || nextGenre == 'para')) {
+          flushText(lineStarts[i]);
+          i = j;
+          continue;
+        }
+      }
+    }
+
     // 1) 围栏：mermaid / 模块 / 普通代码块（普通块独立成段，供预览着色）
     final fence = fenceOpenOf(line);
     if (fence != null) {
       final (body, next) = collectFence(lines, i, fence);
-      flushText();
+      flushText(lineStarts[i]);
+      final startOffset = lineStarts[i];
+      final endOffset = next < lineStarts.length ? lineStarts[next] : data.length;
       final code = body.join('\n');
       if (fence.info == 'mermaid') {
-        segments.add(MdSegment.mermaid(code));
+        segments.add(MdSegment.mermaid(code, sourceStart: startOffset, sourceEnd: endOffset));
       } else if (isModuleLang?.call(fence.info) ?? false) {
-        segments.add(MdSegment.module(fence.info, code, moduleIndex++));
+        segments.add(
+          MdSegment.module(
+            fence.info,
+            code,
+            moduleIndex++,
+            sourceStart: startOffset,
+            sourceEnd: endOffset,
+          ),
+        );
       } else {
-        segments.add(MdSegment.code(fence.info, code));
+        segments.add(
+          MdSegment.code(
+            fence.info,
+            code,
+            sourceStart: startOffset,
+            sourceEnd: endOffset,
+          ),
+        );
       }
       i = next;
       continue;
@@ -200,7 +374,16 @@ List<MdSegment> splitMdSegments(
     // 2) Callout：`> [!type] 标题` + 后续引用行
     final callout = _calloutHead.firstMatch(trimmed);
     if (callout != null) {
-      final type = callout.group(1)!.toLowerCase();
+      final startLine = i;
+      var type = callout.group(1)!.toLowerCase();
+      var ai = false;
+      if (type == 'ai') {
+        ai = true;
+        type = 'note';
+      } else if (type.startsWith('ai-')) {
+        ai = true;
+        type = type.substring(3);
+      }
       final folded = callout.group(2) == '-';
       final title = callout.group(3)!.trim();
       final body = <String>[];
@@ -211,35 +394,44 @@ List<MdSegment> splitMdSegments(
         body.add(rest);
         i++;
       }
-      flushText();
+      flushText(lineStarts[startLine]);
+      final sourceStart = lineStarts[startLine];
+      final sourceEnd = i < lineStarts.length ? lineStarts[i] : data.length;
       segments.add(
         MdSegment.callout(
           type: type,
           title: title,
           body: body.join('\n'),
           folded: folded,
+          ai: ai,
+          sourceStart: sourceStart,
+          sourceEnd: sourceEnd,
         ),
       );
       continue;
     }
 
-    // 3) ATX 标题：独立成段，带 slug（TOC / 锚点用）
+    // 3) ATX 标题：独立成段，带 slug（TOC / 锚点用）；空标题也单独成块
     final heading = _atxHeading.firstMatch(line);
     if (heading != null && !line.trimLeft().startsWith('>')) {
-      final text = heading.group(2)!.trim();
-      if (text.isNotEmpty) {
-        flushText();
-        segments.add(
-          MdSegment.heading(heading.group(1)!.length, text, mdSlugify(text)),
-        );
-        i++;
-        continue;
-      }
+      final text = (heading.group(2) ?? '').trim();
+      flushText(lineStarts[i]);
+      segments.add(
+        MdSegment.heading(
+          heading.group(1)!.length,
+          text,
+          mdSlugify(text),
+          sourceStart: lineStarts[i],
+          sourceEnd: i + 1 < lineStarts.length ? lineStarts[i + 1] : data.length,
+        ),
+      );
+      i++;
+      continue;
     }
 
     // 4) 整行嵌入 `![[slug]]` / `![[图.png|320]]`
     if (trimmed.startsWith('![[') && trimmed.endsWith(']]')) {
-      flushText();
+      flushText(lineStarts[i]);
       final inner = trimmed.substring(3, trimmed.length - 2).trim();
       var slug = inner;
       String? size;
@@ -249,13 +441,21 @@ List<MdSegment> splitMdSegments(
         final rawSize = inner.substring(pipe + 1).trim();
         if (rawSize.isNotEmpty) size = rawSize;
       }
-      segments.add(MdSegment.embed(slug, size: size));
+      segments.add(
+        MdSegment.embed(
+          slug,
+          size: size,
+          sourceStart: lineStarts[i],
+          sourceEnd: i + 1 < lineStarts.length ? lineStarts[i + 1] : data.length,
+        ),
+      );
       i++;
       continue;
     }
 
     // 5) 块级公式 `$$` 单行围栏
     if (trimmed == r'$$') {
+      final start = i;
       final tex = <String>[];
       i++;
       while (i < lines.length && lines[i].trim() != r'$$') {
@@ -263,8 +463,14 @@ List<MdSegment> splitMdSegments(
         i++;
       }
       if (i < lines.length) i++; // 跳过结束的 $$
-      flushText();
-      segments.add(MdSegment.math(tex.join('\n')));
+      flushText(lineStarts[start]);
+      segments.add(
+        MdSegment.math(
+          tex.join('\n'),
+          sourceStart: lineStarts[start],
+          sourceEnd: i < lineStarts.length ? lineStarts[i] : data.length,
+        ),
+      );
       continue;
     }
 
@@ -273,18 +479,28 @@ List<MdSegment> splitMdSegments(
     if (single != null && !_insideInlineCode(line, single.start)) {
       final before = line.substring(0, single.start);
       final after = line.substring(single.end);
-      if (before.trim().isNotEmpty) buffer.writeln(before);
-      flushText();
-      segments.add(MdSegment.math(single.group(1)!));
-      if (after.trim().isNotEmpty) buffer.writeln(after);
+      if (before.trim().isNotEmpty) {
+        appendText(before, lineStarts[i]);
+      }
+      flushText(lineStarts[i] + single.start);
+      segments.add(
+        MdSegment.math(
+          single.group(1)!,
+          sourceStart: lineStarts[i] + single.start,
+          sourceEnd: lineStarts[i] + single.end,
+        ),
+      );
+      if (after.trim().isNotEmpty) {
+        appendText(after, lineStarts[i] + single.end);
+      }
       i++;
       continue;
     }
 
-    buffer.writeln(line);
+    appendText(line, lineStarts[i]);
     i++;
   }
-  flushText();
+  flushText(data.length);
   return segments;
 }
 

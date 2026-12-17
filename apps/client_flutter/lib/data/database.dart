@@ -10,7 +10,7 @@ class AppDatabase {
   AppDatabase(this.raw);
   final Database raw;
 
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 6;
 
   factory AppDatabase.open(String path) {
     final db = AppDatabase(sqlite3.open(path));
@@ -41,7 +41,8 @@ class AppDatabase {
           ? 'unknown'
           : '${integrityRow.first.values.first}';
       final version =
-          (handle.select('PRAGMA user_version').first['user_version'] as int?) ??
+          (handle.select('PRAGMA user_version').first['user_version']
+              as int?) ??
           0;
       var entries = 0;
       try {
@@ -87,6 +88,9 @@ class AppDatabase {
       if (current < 1) _createV1();
       if (current < 2) _createV2();
       if (current < 3) _createV3();
+      if (current < 4) _createV4();
+      if (current < 5) _createV5();
+      if (current < 6) _createV6();
       raw.execute('PRAGMA user_version = $schemaVersion');
       raw.execute('COMMIT');
     } catch (error) {
@@ -202,6 +206,65 @@ class AppDatabase {
         PRIMARY KEY (sha256, idx)
       )
     ''');
+  }
+
+  /// v4：单篇历史快照。正文快照与子笔记快照同表，用 `kind` 区分；
+  /// 只存内容、不改 entries 的 rev，恢复由 AppState 负责。
+  ///
+  /// `entry_id` 带级联删除：回收站彻底删除一篇时，它的历史一起走，
+  /// 不会留下还能被恢复、但日记已经不存在的孤儿版本。
+  void _createV4() {
+    raw.execute('''
+      CREATE TABLE IF NOT EXISTS entry_revisions (
+        id         TEXT PRIMARY KEY,
+        entry_id   TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+        kind       TEXT NOT NULL,
+        target     TEXT NOT NULL DEFAULT '',
+        title      TEXT NOT NULL DEFAULT '',
+        body_md    TEXT NOT NULL DEFAULT '',
+        tags       TEXT NOT NULL DEFAULT '',
+        pinned     INTEGER NOT NULL DEFAULT 0,
+        chars      INTEGER NOT NULL DEFAULT 0,
+        reason     TEXT NOT NULL DEFAULT 'auto',
+        content_hash TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      )
+    ''');
+    raw.execute(
+      'CREATE INDEX IF NOT EXISTS idx_revisions_target '
+      'ON entry_revisions(entry_id, kind, target, created_at DESC)',
+    );
+  }
+
+  /// v5：全文检索索引（FTS5）。
+  ///
+  /// 存的是**二元切分后的词元**而不是原文：SQLite 没有中文分词器，切分在 Dart
+  /// 侧做（`lib/core/bigram.dart`），这里只负责存与查。`entry_id` 不参与倒排，
+  /// 只用来回查出条目 id、再做 bm25 排序。
+  ///
+  /// 建不出来（编译期没带 FTS5）不阻断启动：搜索会退回 LIKE。
+  void _createV5() {
+    try {
+      raw.execute('''
+        CREATE VIRTUAL TABLE IF NOT EXISTS entry_fts USING fts5(
+          entry_id UNINDEXED,
+          title,
+          body,
+          tags,
+          tokenize = 'unicode61 remove_diacritics 0'
+        )
+      ''');
+    } on Object {
+      // 没有 FTS5：留给 SearchIndex 判定为不可用。
+    }
+  }
+
+  /// v6：附件组（复用标签语义）——`[[组:名]]` 在正文里引用一组附件，
+  /// 点击弹列表选文件打开。逗号分隔，空串表示未分组。
+  void _createV6() {
+    raw.execute(
+      "ALTER TABLE attachments ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+    );
   }
 
   /// 关闭前把 WAL 合并回主库：迁移/备份时只需要复制一个 `mdiary.sqlite`。

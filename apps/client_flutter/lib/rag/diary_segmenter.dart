@@ -75,7 +75,7 @@ class DiarySegmenter {
         '{"days":[{"date":"YYYY-MM-DD","title":"标题","body":"第一人称日记正文",'
         '"tags":["标签"],"attachments":["文件名"]}]}\n'
         '规则：\n'
-        '1. 只依据材料，不要编造日期、金额、人名；无法确定日期时用材料里最早的日期；\n'
+        '1. 只依据材料，不要编造日期、金额、人名；无法确定某天日期时，date 写空字符串；\n'
         '2. 同一天的多段材料合并成一篇，不要按段落拆成多篇；\n'
         '3. 第一人称日记体，保留具体人名、地点、金额；不要写「根据材料」之类元话语；\n'
         '4. attachments 只填材料里出现过的文件名（图片/PDF），没有就空数组；\n'
@@ -104,24 +104,16 @@ class DiarySegmenter {
       if (item is! Map) continue;
       final dateText = '${item['date'] ?? ''}'.trim();
       final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(dateText);
-      if (match == null) {
-        warnings.add('跳过无法解析的日期：$dateText');
-        continue;
-      }
-      final date = DateTime(
-        int.parse(match.group(1)!),
-        int.parse(match.group(2)!),
-        int.parse(match.group(3)!),
-      );
       final body = '${item['body'] ?? ''}'.trim();
       if (body.isEmpty) {
-        warnings.add('$dateText 正文为空，已跳过');
+        warnings.add('${dateText.isEmpty ? '有一篇' : dateText} 正文为空，已跳过');
         continue;
       }
-      if (!seen.add(dateText)) {
+      if (match != null && !seen.add(dateText)) {
         warnings.add('$dateText 重复，只保留第一篇');
         continue;
       }
+      final title = '${item['title'] ?? ''}'.trim();
       final tags = <String>[];
       final rawTags = item['tags'];
       if (rawTags is List) {
@@ -150,24 +142,33 @@ class DiarySegmenter {
         for (final rawNote in rawNotes) {
           if (rawNote is! Map) continue;
           final filename = p.basename('${rawNote['filename'] ?? ''}'.trim());
-          final body = '${rawNote['body'] ?? ''}'.trim();
-          if (filename.isEmpty || body.isEmpty) continue;
+          final noteBody = '${rawNote['body'] ?? ''}'.trim();
+          if (filename.isEmpty || noteBody.isEmpty) continue;
           notes.add(
             SegmentNote(
               filename: filename.toLowerCase().endsWith('.md')
                   ? filename
                   : '$filename.md',
-              body: body,
+              body: noteBody,
             ),
           );
         }
       }
+      final undated = match == null;
+      final date = undated
+          ? DateTime(1970, 1, 1)
+          : DateTime(
+              int.parse(match.group(1)!),
+              int.parse(match.group(2)!),
+              int.parse(match.group(3)!),
+            );
+      if (undated) {
+        warnings.add('有一篇没有日期，导入前需要在预览里指定：${title.isEmpty ? '未命名' : title}');
+      }
       days.add(
         SegmentDay(
           date: date,
-          title: '${item['title'] ?? ''}'.trim().isEmpty
-              ? dateText
-              : '${item['title']}'.trim(),
+          title: title.isEmpty ? (undated ? '未标日期' : dateText) : title,
           body: body,
           tags: tags,
           attachments: attachments,

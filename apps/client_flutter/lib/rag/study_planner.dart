@@ -6,7 +6,7 @@ import 'skill_prompts.g.dart';
 class StudyPlanParams {
   const StudyPlanParams({
     required this.startDate,
-    this.days = 7,
+    this.days = 0,
     this.hoursPerDay = 2,
     this.focus = '',
   });
@@ -39,8 +39,8 @@ class StudyPlanner {
     String? text,
     required StudyPlanParams params,
   }) async {
-    if (params.days < 1 || params.days > 60) {
-      throw const SegmenterException('days 必须在 1–60');
+    if (params.days < 0 || params.days > 60) {
+      throw const SegmenterException('days 必须在 0（自动）–60');
     }
     if (params.hoursPerDay < 0.5 || params.hoursPerDay > 8) {
       throw const SegmenterException('hours_per_day 必须在 0.5–8');
@@ -66,6 +66,11 @@ class StudyPlanner {
       throw const SegmenterException('材料为空');
     }
     final start = params.startDate;
+    final effectiveDays = params.days > 0
+        ? params.days
+        : (material.replaceAll(RegExp(r'\s'), '').length / 3000)
+              .ceil()
+              .clamp(3, 30);
     final startText =
         '${start.year}-${start.month.toString().padLeft(2, '0')}-'
         '${start.day.toString().padLeft(2, '0')}';
@@ -75,7 +80,7 @@ class StudyPlanner {
     final prompt =
         '$plannerSkillMarkdown\n\n'
         '===== 参数 =====\n'
-        'start_date=$startText\ndays=${params.days}\n'
+        'start_date=$startText\ndays=$effectiveDays\n'
         'hours_per_day=${params.hoursPerDay}\n'
         '${params.focus.trim().isEmpty ? '' : 'focus=${params.focus.trim()}\n'}'
         '$note'

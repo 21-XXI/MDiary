@@ -30,10 +30,18 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
+# Source files are UTF-8 (tray strings contain Chinese); without /utf-8 MSVC
+# parses them in the system code page (936) and fails on wide string literals.
+if(MSVC)
+  target_compile_options(${BINARY_NAME} PRIVATE "/utf-8")
+endif()
+
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
+# System tray (Shell_NotifyIcon) for close-to-tray behavior
+target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")
 # Clipboard image (paste screenshot) is encoded to PNG with GDI+
 target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")

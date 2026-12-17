@@ -1,7 +1,7 @@
 // MCP server（stdio）：把日记库以只读工具暴露给通用 agent（Qwen Code / Claude / DSH）。
 //
 // 用法：
-//   dart run tool/mcp_server.dart --root <库目录> [--model bge-m3] [--base-url <url>]
+//   dart run tool/mcp_server.dart --root <库目录> [--model bge-m3]
 //
 // `--root` 可以是库目录（含 mdiary.sqlite）或数据目录（含 db/mdiary.sqlite）。
 // stdout 只走 JSON-RPC（换行分隔），日志一律 stderr。
@@ -16,8 +16,8 @@ import 'package:mdiary/data/database.dart';
 import 'package:mdiary/data/entry_repository.dart';
 import 'package:mdiary/data/tag_repository.dart';
 import 'package:mdiary/rag/agent_config.dart';
-import 'package:mdiary/rag/answer.dart';
 import 'package:mdiary/rag/embedder.dart';
+import 'package:mdiary/rag/llama_client.dart';
 import 'package:mdiary/rag/mcp_server.dart';
 import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/rag_service.dart';
@@ -28,7 +28,6 @@ import 'package:sqlite3/sqlite3.dart';
 Future<void> main(List<String> args) async {
   String? root;
   var model = 'bge-m3';
-  var baseUrl = 'http://127.0.0.1:11434';
   var fakeEmbedder = false;
   var allowWrite = false;
   for (var i = 0; i < args.length; i++) {
@@ -45,8 +44,6 @@ Future<void> main(List<String> args) async {
         root = next();
       case '--model':
         model = next();
-      case '--base-url':
-        baseUrl = next();
       case '--fake-embedder':
         fakeEmbedder = true;
       case '--allow-write':
@@ -94,9 +91,7 @@ Future<void> main(List<String> args) async {
     attachments: attachmentRepo,
     tags: tags,
     store: store,
-    embedder: fakeEmbedder
-        ? HashingEmbedder()
-        : OllamaEmbedder(baseUrl: baseUrl, model: model),
+    embedder: fakeEmbedder ? HashingEmbedder() : LlamaEmbedder(model: model),
   );
   // models.json / agents.json 在数据根（库目录的上一层，若库目录叫 db）。
   final dataRoot = p.basename(libraryRoot) == 'db'
@@ -107,13 +102,12 @@ Future<void> main(List<String> args) async {
   ).load();
   final chatProfile = registry.profileFor(ModelRole.chat);
   final answerer = (chatProfile != null && !chatProfile.isCloud)
-      ? OllamaAnswerer(
+      ? LlamaAnswerer(
           model: chatProfile.model,
-          baseUrl: chatProfile.baseUrl,
           temperature: chatProfile.temperature,
           numCtx: chatProfile.numCtx,
         )
-      : OllamaAnswerer(baseUrl: baseUrl);
+      : LlamaAnswerer(model: 'qwen3-8b');
   final agentConfig = AgentConfigStore(
     path: p.join(dataRoot, 'agents.json'),
   ).load();
@@ -206,12 +200,11 @@ void _loadSqlite3() {
 const String _usage = '''
 MDiary MCP server（stdio，只读）
 
-  dart run tool/mcp_server.dart --root <库目录> [--model bge-m3] [--base-url <url>]
+  dart run tool/mcp_server.dart --root <库目录> [--model bge-m3]
 
 参数：
   --root <dir>        库目录（含 mdiary.sqlite）或数据目录（含 db/mdiary.sqlite）
-  --model <name>      检索用 Ollama embedding 模型，默认 bge-m3
-  --base-url <url>    Ollama 地址，默认 http://127.0.0.1:11434
+  --model <name>      检索用 embedding 模型，默认 bge-m3（内置引擎）
   --fake-embedder     哈希向量自检（不联网，语义质量差）
   --allow-write       启用 create_entry / append_entry（默认只读）
 

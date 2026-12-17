@@ -5,7 +5,7 @@ import '../data/models.dart';
 import '../data/note_links.dart';
 import '../state/app_state.dart';
 
-/// 左栏下部的三级导航：主笔记 → 子笔记 → 附件，竖向逐级排列。
+/// 左栏主体的三级导航：主笔记 → 子笔记 → 附件，竖向逐级排列。
 ///
 /// 只负责「看和选」：新增/插入入口留在编辑区工具栏，避免两套入口各写一遍。
 /// 选中子笔记后由编辑区就地显示（不新开窗口/路由），[onSelect] 传 null 表示回到主笔记。
@@ -15,7 +15,6 @@ class LevelTree extends StatelessWidget {
     required this.state,
     required this.activeChildId,
     required this.onSelect,
-    required this.onCollapse,
   });
 
   final AppState state;
@@ -24,7 +23,6 @@ class LevelTree extends StatelessWidget {
   final String? activeChildId;
 
   final ValueChanged<String?> onSelect;
-  final VoidCallback onCollapse;
 
   @override
   Widget build(BuildContext context) {
@@ -58,12 +56,6 @@ class LevelTree extends StatelessWidget {
               const SizedBox(width: 6),
               Text('三级导航', style: theme.textTheme.labelMedium),
               const Spacer(),
-              IconButton(
-                tooltip: '收起覆盖层',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.close, size: 16),
-                onPressed: onCollapse,
-              ),
             ],
           ),
         ),
@@ -87,7 +79,12 @@ class LevelTree extends StatelessWidget {
                       selected: activeChildId == null,
                       onTap: () => onSelect(null),
                     ),
-                    _sectionHeader(context, level: '2', title: '子笔记', count: notes.length),
+                    _sectionHeader(
+                      context,
+                      level: '2',
+                      title: '子笔记',
+                      count: notes.length,
+                    ),
                     if (notes.isEmpty)
                       _emptyHint(context, '还没有子笔记')
                     else
@@ -96,9 +93,18 @@ class LevelTree extends StatelessWidget {
                           context,
                           icon: Icons.article_outlined,
                           label: _stripMd(note.filename),
+                          subtitle: note.tags.isEmpty
+                              ? null
+                              : note.tags.join(' · '),
                           selected: note.id == activeChildId,
                           onTap: () => onSelect(note.id),
-                          trailing: _removeButton(context, note),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              _tagsButton(context, note),
+                              _removeButton(context, note),
+                            ],
+                          ),
                         ),
                     _sectionHeader(
                       context,
@@ -114,17 +120,84 @@ class LevelTree extends StatelessWidget {
                           context,
                           icon: Icons.insert_drive_file_outlined,
                           label: file.filename,
-                          subtitle:
-                              '${(file.sizeBytes / 1024).toStringAsFixed(0)} KB',
+                          subtitle: <String>[
+                            '${(file.sizeBytes / 1024).toStringAsFixed(0)} KB',
+                            if (file.tags.isNotEmpty) file.tags.join(' · '),
+                          ].join(' · '),
                           selected: false,
                           onTap: () => _openFile(file),
-                          trailing: _removeButton(context, file),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              _tagsButton(context, file),
+                              _removeButton(context, file),
+                            ],
+                          ),
                         ),
                   ],
                 ),
         ),
       ],
     );
+  }
+
+  Widget _tagsButton(BuildContext context, Attachment attachment) {
+    return IconButton(
+      tooltip: '设置附件组（正文用 [[组:名]] 引用）',
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+      icon: Icon(
+        Icons.label_outline,
+        size: 14,
+        color: attachment.tags.isEmpty
+            ? Theme.of(context).colorScheme.outline
+            : Theme.of(context).colorScheme.tertiary,
+      ),
+      onPressed: () => _editAttachmentTags(context, attachment),
+    );
+  }
+
+  /// 附件组编辑：逗号/顿号/空格分隔；组就是附件标签，正文 `[[组:名]]` 引用。
+  Future<void> _editAttachmentTags(
+    BuildContext context,
+    Attachment attachment,
+  ) async {
+    final controller = TextEditingController(text: attachment.tags.join('，'));
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('附件组 · ${attachment.filename}'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '组名（可多个）',
+            helperText: '逗号分隔；正文里写 [[组:名]] 引用，点击选文件打开',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (_) => Navigator.of(dialogContext).pop(true),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final text = controller.text;
+    controller.dispose();
+    if (saved != true) return;
+    final tags = text
+        .split(RegExp(r'[，,、\s]+'))
+        .where((t) => t.trim().isNotEmpty)
+        .toList();
+    state.setAttachmentTags(attachment, tags);
   }
 
   Widget _removeButton(BuildContext context, Attachment attachment) {
@@ -178,7 +251,8 @@ class LevelTree extends StatelessWidget {
     if (attachment.id == activeChildId) onSelect(null);
   }
 
-  static String _stripMd(String filename) => filename.toLowerCase().endsWith('.md')
+  static String _stripMd(String filename) =>
+      filename.toLowerCase().endsWith('.md')
       ? filename.substring(0, filename.length - 3)
       : filename;
 
@@ -193,7 +267,9 @@ class LevelTree extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Material(
-      color: selected ? scheme.primaryContainer.withValues(alpha: 0.45) : Colors.transparent,
+      color: selected
+          ? scheme.primaryContainer.withValues(alpha: 0.45)
+          : Colors.transparent,
       child: InkWell(
         onTap: onTap,
         child: Padding(
@@ -237,7 +313,9 @@ class LevelTree extends StatelessWidget {
           const SizedBox(width: 8),
           Text('$title $count', style: theme.textTheme.labelMedium),
           const SizedBox(width: 6),
-          Expanded(child: Divider(color: theme.colorScheme.outlineVariant, height: 1)),
+          Expanded(
+            child: Divider(color: theme.colorScheme.outlineVariant, height: 1),
+          ),
         ],
       ),
     );
@@ -255,7 +333,9 @@ class LevelTree extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Material(
-      color: selected ? scheme.primaryContainer.withValues(alpha: 0.55) : Colors.transparent,
+      color: selected
+          ? scheme.primaryContainer.withValues(alpha: 0.55)
+          : Colors.transparent,
       child: InkWell(
         onTap: onTap,
         child: Padding(
@@ -273,7 +353,9 @@ class LevelTree extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w400,
                       ),
                     ),
                     if (subtitle != null)
@@ -291,10 +373,7 @@ class LevelTree extends StatelessWidget {
 
   Widget _emptyHint(BuildContext context, String text) => Padding(
     padding: const EdgeInsets.fromLTRB(32, 4, 10, 6),
-    child: Text(
-      text,
-      style: Theme.of(context).textTheme.labelSmall,
-    ),
+    child: Text(text, style: Theme.of(context).textTheme.labelSmall),
   );
 }
 

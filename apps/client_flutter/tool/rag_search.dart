@@ -5,7 +5,7 @@
 //   dart run tool/rag_search.dart --root <库目录> "去年在杭州" [--k 8] [--json]
 //
 // `--root` 可以是库目录（里面有 mdiary.sqlite），也可以是数据目录（里面有 db/mdiary.sqlite）。
-// 没有本地 Ollama 时加 `--fake-embedder` 做离线自检（向量质量差，只验证链路）。
+// 内置引擎不可用时加 `--fake-embedder` 做离线自检（向量质量差，只验证链路）。
 import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:io';
@@ -63,7 +63,7 @@ Future<int> _run(List<String> args) async {
 
   final embedder = options.fakeEmbedder
       ? HashingEmbedder()
-      : OllamaEmbedder(baseUrl: options.baseUrl, model: options.model);
+      : LlamaEmbedder(model: options.model);
 
   final service = RagService.open(
     libraryRoot: libraryRoot,
@@ -76,10 +76,11 @@ Future<int> _run(List<String> args) async {
 
   try {
     if (options.reindex) {
-      if (embedder is OllamaEmbedder && !await embedder.isAvailable()) {
+      if (embedder is LlamaEmbedder && !await embedder.isAvailable()) {
         stderr.writeln(
-          '连不上 ${options.baseUrl} 或没有模型 ${options.model}。'
-          '先 `ollama pull ${options.model}`，或用 --fake-embedder 自检。',
+          '内置引擎不可用（模型 ${options.model}）。'
+          '确认 llama/bin 后端与 llama/models 模型就位'
+          '（引擎目录可用环境变量 MDIARY_LLAMA_HOME 指定），或用 --fake-embedder 自检。',
         );
         return 2;
       }
@@ -176,8 +177,7 @@ RAG 索引 / 检索
   --k <n>             返回条数，默认 8
   --json              以 JSON 输出
   --fake-embedder     用本地哈希向量，不联网（只验证链路）
-  --model <name>      Ollama 模型名，默认 bge-m3
-  --base-url <url>    Ollama 地址，默认 http://127.0.0.1:11434
+  --model <name>      向量模型，默认 bge-m3（内置引擎）
   --verbose           进度输出
 ''';
 
@@ -192,7 +192,6 @@ class _Options {
     this.json = false,
     this.fakeEmbedder = false,
     this.model = 'bge-m3',
-    this.baseUrl = 'http://127.0.0.1:11434',
     this.verbose = false,
   });
 
@@ -205,7 +204,6 @@ class _Options {
   final bool json;
   final bool fakeEmbedder;
   final String model;
-  final String baseUrl;
   final bool verbose;
 
   static _Options parse(List<String> args) {
@@ -218,7 +216,6 @@ class _Options {
     var fake = false;
     var verbose = false;
     var model = 'bge-m3';
-    var baseUrl = 'http://127.0.0.1:11434';
 
     for (var i = 0; i < args.length; i++) {
       final arg = args[i];
@@ -236,8 +233,6 @@ class _Options {
           k = int.tryParse(next()) ?? 8;
         case '--model':
           model = next();
-        case '--base-url':
-          baseUrl = next();
         case '--reindex':
           reindex = true;
         case '--force':
@@ -267,7 +262,6 @@ class _Options {
       json: json,
       fakeEmbedder: fake,
       model: model,
-      baseUrl: baseUrl,
       verbose: verbose,
     );
   }

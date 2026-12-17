@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../core/secret_store.dart';
 import '../rag/answer.dart';
 import '../rag/cloud_client.dart';
 import '../rag/embedder.dart';
+import '../rag/llama_client.dart';
+import '../rag/llama_engine.dart';
 import '../rag/model_registry.dart';
 import '../rag/model_runtime.dart';
 import '../rag/rag_settings.dart';
@@ -26,6 +30,10 @@ class ModelSettingsController extends ChangeNotifier {
     _modelRegistry = _modelRegistryStore.load();
     if (_modelRegistry.isEmpty) {
       _modelRegistry = ModelRegistry.migration(_ragSettings);
+      _modelRegistryStore.save(_modelRegistry);
+    } else if (_modelRegistry.version < ModelRegistry.currentVersion) {
+      // v2.18：外部 Ollama 接入已移除，存量配置清理并切到内置引擎。
+      _modelRegistry = _modelRegistry.withBuiltinDefaults();
       _modelRegistryStore.save(_modelRegistry);
     }
     _rebuildRuntime();
@@ -57,24 +65,11 @@ class ModelSettingsController extends ChangeNotifier {
   void _rebuildRuntime() {
     _runtime = ModelRuntime(
       registry: _modelRegistry,
-      settings: _ragSettings,
       decrypt: SecretStore.unprotect,
     );
   }
 
   List<ModelHealth> modelHealth({int days = 7}) => _runtime.health(days: days);
-
-  /// 备用模型名：仅同地址的本地 profile 生效（云端/跨地址不回退）。
-  String? _fallbackModelFor(ModelRole role, ModelProfile primary) {
-    final fallback = _modelRegistry.fallbackFor(role);
-    if (fallback == null ||
-        fallback.isCloud ||
-        fallback.id == primary.id ||
-        fallback.baseUrl != primary.baseUrl) {
-      return null;
-    }
-    return fallback.model;
-  }
 
   void saveModelRegistry(ModelRegistry next) {
     _modelRegistry = next;
@@ -98,13 +93,9 @@ class ModelSettingsController extends ChangeNotifier {
       saveModelRegistry(_modelRegistry.withFallback(role, profileId));
 
   void updateRagSettings(RagSettings next) {
-    final embedChanged =
-        next.embedModel != _ragSettings.embedModel ||
-        next.baseUrl != _ragSettings.baseUrl;
     _ragSettings = next;
     _ragSettingsStore.save(next);
     _rebuildRuntime();
-    if (embedChanged) onEmbedChanged?.call();
     notifyListeners();
   }
 
@@ -119,7 +110,7 @@ class ModelSettingsController extends ChangeNotifier {
   Embedder? get roleEmbedder {
     final profile = _modelRegistry.profileFor(ModelRole.embed);
     if (profile == null || profile.isCloud) return null;
-    return OllamaEmbedder(model: profile.model, baseUrl: profile.baseUrl);
+    return LlamaEmbedder(model: profile.model);
   }
 
   /// 用某个角色的模型做一次非流式补全（分词 / 记忆对话等）。
@@ -127,13 +118,20 @@ class ModelSettingsController extends ChangeNotifier {
     ModelRole role,
     String prompt, {
     bool json = false,
-  }) => _runtime.complete(role, prompt, json: json, tag: 'role');
+    int? maxTokens,
+  }) => _runtime.complete(
+    role,
+    prompt,
+    json: json,
+    maxTokens: maxTokens,
+    tag: 'role',
+  );
 
   /// 按角色流式补全；与 completeForRole 同一套 profile/参数/降级。
   Stream<String> streamForRole(ModelRole role, String prompt) =>
       _runtime.stream(role, prompt, tag: 'role');
 
-  /// 当前云端的配置（优先「模型」里的云端配置）。
+  /// 当前云端的模型配置（优先「生成」角色，其次任意云端配置）。
   ModelProfile? get cloudProfile {
     final generate = _modelRegistry.profileFor(ModelRole.generate);
     if (generate != null && generate.isCloud) return generate;
@@ -143,47 +141,22 @@ class ModelSettingsController extends ChangeNotifier {
     return null;
   }
 
-  /// 云端配置；未开启或没有 Key 时为 null（走本地）。
+  /// 云端配置；未开启隐私开关或没有带 Key 的云端模型配置时为 null（走本地）。
+  /// v2.18+：只认「模型」里的统一配置，不再回退旧 settings.json 的云端字段。
   CloudConfig? get cloudConfig {
     if (!_ragSettings.cloudEnabled) return null;
     final profile = cloudProfile;
-    if (profile != null) {
-      final key = SecretStore.unprotect(profile.apiKeyCipher);
-      if (key != null && key.trim().isNotEmpty) {
-        return CloudConfig(
-          baseUrl: profile.baseUrl,
-          model: profile.model,
-          apiKey: key.trim(),
-        );
-      }
-    }
-    // 兼容旧 settings.json 里的 Key（迁移后会写进模型配置）。
-    final legacy = SecretStore.unprotect(_ragSettings.cloudApiKeyCipher);
-    if (legacy == null || legacy.trim().isEmpty) return null;
+    if (profile == null) return null;
+    final key = SecretStore.unprotect(profile.apiKeyCipher);
+    if (key == null || key.trim().isEmpty) return null;
     return CloudConfig(
-      baseUrl: _ragSettings.cloudBaseUrl,
-      model: _ragSettings.cloudModel,
-      apiKey: legacy.trim(),
+      baseUrl: profile.baseUrl,
+      model: profile.model,
+      apiKey: key.trim(),
     );
   }
 
   bool get cloudEnabled => cloudConfig != null;
-
-  /// 保存云端 API Key（DPAPI 加密后写模型配置）。
-  void setCloudApiKey(String plain) {
-    final cipher = plain.trim().isEmpty ? '' : SecretStore.protect(plain.trim());
-    final existing = cloudProfile;
-    final next = (existing ??
-            ModelProfile(
-              id: 'cloud-generate',
-              name: '云端 · 生成',
-              provider: 'openai',
-              baseUrl: _ragSettings.cloudBaseUrl,
-              model: _ragSettings.cloudModel,
-            ))
-        .copyWith(apiKeyCipher: cipher);
-    saveModelRegistry(_modelRegistry.withProfile(next));
-  }
 
   /// 测试云端连通性；成功返回 null，失败返回原因。
   Future<String?> testCloud() async {
@@ -194,15 +167,29 @@ class ModelSettingsController extends ChangeNotifier {
     return '连不上 ${config.baseUrl} 或 Key 无效';
   }
 
-  /// 本机 Ollama 已安装的模型（设置页下拉用）。
-  Future<List<String>> installedModels() =>
-      listOllamaModels(baseUrl: _ragSettings.baseUrl);
+  /// 内置引擎已就位的 GGUF 模型（设置页下拉用）。
+  List<String> builtinInstalledModels() => LlamaEngine.shared.installedModels();
+
+  /// 应用退出：停掉内置引擎的全部 llama-server 子进程。
+  @override
+  void dispose() {
+    unawaited(LlamaEngine.shared.stopAll());
+    super.dispose();
+  }
 
   Summarizer get ragSummarizer {
     final override = summarizerOverride;
     if (override != null) return override;
     final profile = _modelRegistry.profileFor(ModelRole.generate);
     if (profile != null) {
+      if (profile.isBuiltin) {
+        return LlamaSummarizer(
+          model: profile.model,
+          temperature: profile.temperature,
+          numCtx: profile.numCtx,
+          maxTokens: profile.maxTokens,
+        );
+      }
       if (profile.isCloud) {
         final key = SecretStore.unprotect(profile.apiKeyCipher);
         if (key != null && key.isNotEmpty) {
@@ -215,22 +202,11 @@ class ModelSettingsController extends ChangeNotifier {
             ),
           );
         }
-      } else {
-        return OllamaSummarizer(
-          model: profile.model,
-          baseUrl: profile.baseUrl,
-          numCtx: profile.numCtx,
-          maxTokens: profile.maxTokens,
-          fallbackModel: _fallbackModelFor(ModelRole.generate, profile),
-        );
       }
     }
     return cloudConfig != null
         ? CloudSummarizer(cloudConfig!)
-        : OllamaSummarizer(
-            model: _ragSettings.generateModel,
-            baseUrl: _ragSettings.baseUrl,
-          );
+        : LlamaSummarizer(model: 'qwen3-8b');
   }
 
   Answerer get ragAnswerer {
@@ -238,6 +214,13 @@ class ModelSettingsController extends ChangeNotifier {
     if (override != null) return override;
     final profile = _modelRegistry.profileFor(ModelRole.chat);
     if (profile != null) {
+      if (profile.isBuiltin) {
+        return LlamaAnswerer(
+          model: profile.model,
+          temperature: profile.temperature,
+          numCtx: profile.numCtx,
+        );
+      }
       if (profile.isCloud) {
         final key = SecretStore.unprotect(profile.apiKeyCipher);
         if (key != null && key.isNotEmpty) {
@@ -250,21 +233,10 @@ class ModelSettingsController extends ChangeNotifier {
             ),
           );
         }
-      } else {
-        return OllamaAnswerer(
-          model: profile.model,
-          baseUrl: profile.baseUrl,
-          temperature: profile.temperature,
-          numCtx: profile.numCtx,
-          fallbackModel: _fallbackModelFor(ModelRole.chat, profile),
-        );
       }
     }
     return cloudConfig != null
         ? CloudAnswerer(cloudConfig!)
-        : OllamaAnswerer(
-            model: _ragSettings.askModel,
-            baseUrl: _ragSettings.baseUrl,
-          );
+        : LlamaAnswerer(model: 'qwen3-8b');
   }
 }

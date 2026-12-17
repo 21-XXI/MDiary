@@ -4,11 +4,10 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../core/app_paths.dart';
-import 'answer.dart';
 import 'cloud_client.dart';
+import 'llama_client.dart';
+import 'llama_engine.dart';
 import 'model_registry.dart';
-import 'rag_settings.dart';
-import 'resilience.dart';
 
 /// 一次模型调用的统计（写 `model_stats.jsonl`）。
 class ModelCallStat {
@@ -91,22 +90,32 @@ class ModelProbe {
 class ModelRuntime {
   ModelRuntime({
     required this.registry,
-    required this.settings,
     String? Function(String cipher)? decrypt,
     String? statsPath,
     DateTime Function()? clock,
+    LlamaEngine? engine,
   }) : _decrypt = decrypt ?? _noDecrypt,
        _statsOverride = statsPath,
-       _clock = clock ?? DateTime.now;
+       _clock = clock ?? DateTime.now,
+       _engine = engine ?? LlamaEngine.shared;
 
   final ModelRegistry registry;
-  final RagSettings settings;
   final String? Function(String cipher) _decrypt;
   final String? _statsOverride;
   final DateTime Function() _clock;
+  final LlamaEngine _engine;
 
   static const int defaultMaxTokens = 4096;
   static const int defaultTimeoutMs = 180000;
+
+  /// 角色没有配置时的兜底：内置引擎默认对话模型。
+  static const ModelProfile defaultBuiltinProfile = ModelProfile(
+    id: 'builtin-default',
+    name: '内置 · 默认',
+    provider: 'llama',
+    baseUrl: '',
+    model: 'qwen3-8b',
+  );
 
   ModelProfile? profileFor(ModelRole role) => registry.profileFor(role);
 
@@ -126,46 +135,7 @@ class ModelRuntime {
     bool json = false,
     String tag = '',
   }) async {
-    final profile = profileFor(role);
-    if (profile == null) {
-      final watch = Stopwatch()..start();
-      try {
-        final text = await _localComplete(
-          settings.generateModel,
-          settings.baseUrl,
-          prompt,
-          json: json,
-          maxTokens: maxTokens,
-          temperature: 0.3,
-          numCtx: 0,
-        );
-        watch.stop();
-        _record(
-          role,
-          null,
-          watch.elapsedMilliseconds,
-          true,
-          prompt,
-          text,
-          tag,
-        );
-        return text;
-      } on Object catch (error) {
-        watch.stop();
-        _record(
-          role,
-          null,
-          watch.elapsedMilliseconds,
-          false,
-          prompt,
-          '',
-          tag,
-          errorCode: _codeOf(error),
-        );
-        rethrow;
-      }
-    }
-
+    final profile = profileFor(role) ?? defaultBuiltinProfile;
     final chain = _chainFor(role, profile);
     Object? lastError;
     for (var index = 0; index < chain.length; index++) {
@@ -204,17 +174,12 @@ class ModelRuntime {
   }
 
   /// 主模型 + `roles_fallback`（最多两个），云端备用必须有可用 Key。
+  /// 内置引擎每个模型独立进程，备用直接进链。
   List<ModelProfile> _chainFor(ModelRole role, ModelProfile primary) {
     final chain = <ModelProfile>[primary];
     final fallback = registry.fallbackFor(role);
     if (fallback == null || fallback.id == primary.id) return chain;
     if (fallback.isCloud && _keyOf(fallback) == null) return chain;
-    // 同一地址的本地备用已由 _completeWith 内部处理，这里不重复。
-    if (!fallback.isCloud &&
-        !primary.isCloud &&
-        fallback.baseUrl == primary.baseUrl) {
-      return chain;
-    }
     chain.add(fallback);
     return chain;
   }
@@ -248,62 +213,29 @@ class ModelRuntime {
         timeout: timeout,
       ).complete(prompt, maxTokens: budget, jsonMode: json);
     }
-    final fallback = _localFallback(profile);
-    try {
-      return await _localComplete(
-        profile.model,
-        profile.baseUrl,
-        prompt,
-        json: json,
-        maxTokens: budget,
+    final handle = await _engine.ensure(
+      profile.model,
+      ctxSize: profile.numCtx,
+    );
+    return CloudCompleter(
+      CloudConfig(
+        baseUrl: handle.baseUrl,
+        model: profile.model,
+        apiKey: 'local',
         temperature: profile.temperature,
-        numCtx: profile.numCtx,
-      );
-    } on ModelTransportError {
-      if (fallback == null) rethrow;
-      return _localComplete(
-        fallback,
-        profile.baseUrl,
-        prompt,
-        json: json,
-        maxTokens: budget,
-        temperature: profile.temperature,
-        numCtx: profile.numCtx,
-      );
-    }
-  }
-
-  /// 仅同地址、非云端的备用模型（沿用旧降级规则）。
-  String? _localFallback(ModelProfile primary) {
-    ModelRole? role;
-    for (final entry in registry.roleProfiles.entries) {
-      if (entry.value == primary.id) {
-        role = entry.key;
-        break;
-      }
-    }
-    if (role == null) return null;
-    final fallback = registry.fallbackFor(role);
-    if (fallback == null ||
-        fallback.isCloud ||
-        fallback.id == primary.id ||
-        fallback.baseUrl != primary.baseUrl) {
-      return null;
-    }
-    return fallback.model;
+        extraBody: llamaDisableThinking,
+      ),
+      temperature: profile.temperature,
+      timeout: timeout,
+    ).complete(prompt, maxTokens: budget, jsonMode: json);
   }
 
   /// 流式补全：聊天/记忆用；同样吃 profile 的温度与上下文设置。
   Stream<String> stream(ModelRole role, String prompt, {String tag = ''}) {
-    final profile = profileFor(role);
+    final profile = profileFor(role) ?? defaultBuiltinProfile;
     final watch = Stopwatch()..start();
     Stream<String> source;
-    if (profile == null) {
-      source = OllamaAnswerer(
-        model: settings.generateModel,
-        baseUrl: settings.baseUrl,
-      ).streamPrompt(prompt);
-    } else if (profile.isCloud) {
+    if (profile.isCloud) {
       final key = _keyOf(profile);
       if (key == null) {
         return Stream<String>.error(
@@ -319,12 +251,11 @@ class ModelRuntime {
         ),
       ).streamPrompt(prompt);
     } else {
-      source = OllamaAnswerer(
+      source = LlamaAnswerer(
         model: profile.model,
-        baseUrl: profile.baseUrl,
+        engine: _engine,
         temperature: profile.temperature,
         numCtx: profile.numCtx,
-        fallbackModel: _localFallback(profile),
       ).streamPrompt(prompt);
     }
     final buffer = StringBuffer();
@@ -373,7 +304,7 @@ class ModelRuntime {
 
   void _record(
     ModelRole role,
-    ModelProfile? profile,
+    ModelProfile profile,
     int ms,
     bool ok,
     String prompt,
@@ -386,8 +317,8 @@ class ModelRuntime {
     final stat = ModelCallStat(
       at: _clock(),
       role: role.name,
-      profile: profile?.id ?? 'settings',
-      model: profile?.model ?? settings.generateModel,
+      profile: profile.id,
+      model: profile.model,
       ms: ms,
       ok: ok,
       charsIn: prompt.length,
@@ -480,7 +411,7 @@ class ModelRuntime {
 
   /// 真探测：拉一次模型列表 + 发一条 1 token 的补全，能区分 Key/模型/空正文/JSON。
   Future<ModelProbe> probe(ModelProfile profile) async {
-    if (!profile.isCloud) return _probeOllama(profile);
+    if (!profile.isCloud) return _probeBuiltin(profile);
     final key = _keyOf(profile);
     if (key == null) return const ModelProbe('auth_failed', '还没有配置 API Key');
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
@@ -531,94 +462,32 @@ class ModelRuntime {
     }
   }
 
-  Future<ModelProbe> _probeOllama(ModelProfile profile) async {
+  Future<ModelProbe> _probeBuiltin(ModelProfile profile) async {
+    final problem = _engine.preflight(profile.model);
+    if (problem != null) return ModelProbe('model_missing', problem);
     try {
-      final models = await listOllamaModels(baseUrl: profile.baseUrl);
-      final found = models.any(
-        (name) => name == profile.model || name.startsWith('${profile.model}:'),
+      final handle = await _engine.ensure(
+        profile.model,
+        ctxSize: profile.numCtx,
       );
-      if (!found) {
-        return ModelProbe('model_missing', '本机没有模型 ${profile.model}');
-      }
-      final text = await withAiRetry(
-        () => _localComplete(
-          profile.model,
-          profile.baseUrl,
-          '只回复：OK',
-          json: false,
-          maxTokens: 8,
+      final text = await CloudCompleter(
+        CloudConfig(
+          baseUrl: handle.baseUrl,
+          model: profile.model,
+          apiKey: 'local',
           temperature: 0,
-          numCtx: 0,
-          timeoutMs: 30000,
+          extraBody: llamaDisableThinking,
         ),
-      );
+        timeout: const Duration(seconds: 60),
+      ).complete('只回复：OK', maxTokens: 8);
       if (text.trim().isEmpty) {
         return const ModelProbe('empty_content', '模型返回空正文');
       }
-      return const ModelProbe('ok', '可用');
+      return ModelProbe('ok', '可用（${handle.backend.label}）');
+    } on LlamaUnavailable catch (error) {
+      return ModelProbe('unreachable', error.message);
     } on Object catch (error) {
-      return ModelProbe('unreachable', '连不上：$error');
-    }
-  }
-
-  /// 本地 Ollama 非流式补全（带 num_ctx / num_predict / format=json）。
-  Future<String> _localComplete(
-    String model,
-    String baseUrl,
-    String prompt, {
-    required bool json,
-    required int? maxTokens,
-    required double temperature,
-    required int numCtx,
-    int timeoutMs = 0,
-  }) async {
-    final base = baseUrl.endsWith('/')
-        ? baseUrl.substring(0, baseUrl.length - 1)
-        : baseUrl;
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 8);
-    try {
-      final request = await client.postUrl(Uri.parse('$base/api/chat'));
-      request.headers.contentType = ContentType('application', 'json', charset: 'utf-8');
-      final options = <String, Object?>{
-        'temperature': temperature,
-        if (numCtx > 0) 'num_ctx': numCtx,
-        if (maxTokens != null && maxTokens > 0) 'num_predict': maxTokens,
-      };
-      request.write(
-        jsonEncode(<String, Object?>{
-          'model': model,
-          'stream': false,
-          if (json) 'format': 'json',
-          'options': options,
-          'messages': <Map<String, String>>[
-            <String, String>{'role': 'user', 'content': prompt},
-          ],
-        }),
-      );
-      final response = await request.close().timeout(
-        Duration(
-          milliseconds: timeoutMs > 0 ? timeoutMs : defaultTimeoutMs,
-        ),
-      );
-      final body = await response.transform(utf8.decoder).join();
-      if (response.statusCode != 200) {
-        throw ModelTransportError('本地模型返回 ${response.statusCode}：$body');
-      }
-      final decoded = jsonDecode(body);
-      if (decoded is! Map) throw ModelTransportError('本地模型响应格式不对');
-      final message = decoded['message'];
-      final content = message is Map ? '${message['content'] ?? ''}' : '';
-      if (content.trim().isEmpty) {
-        throw const ModelTransportError('本地模型返回空正文');
-      }
-      return content;
-    } on SocketException catch (error) {
-      throw ModelTransportError('连不上本地模型：${error.message}');
-    } on FormatException {
-      throw const ModelTransportError('本地模型返回的不是 JSON');
-    } finally {
-      client.close(force: true);
+      return ModelProbe('unreachable', '内置引擎调用失败：$error');
     }
   }
 
@@ -631,19 +500,9 @@ class ModelRuntime {
       if (text.contains('连不上')) return 'E_UNREACHABLE';
       return 'E_CLOUD';
     }
-    if (error is ModelTransportError) return 'E_LOCAL';
+    if (error is LlamaUnavailable) return 'E_LOCAL';
     return 'E_MODEL';
   }
 
   static String? _noDecrypt(String cipher) => null;
-}
-
-/// 本地模型传输层错误（可降级）。
-class ModelTransportError implements Exception {
-  const ModelTransportError(this.message);
-
-  final String message;
-
-  @override
-  String toString() => message;
 }

@@ -15,8 +15,8 @@ import 'package:mdiary/data/models.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart';
 
-/// 「一个附件可索引多个 .md」：库里只存一份；导出时每篇 .md 都要能引用到它，
-/// 但整个导出目录里也只放一份（不重复占空间）。
+/// 「一个附件可索引多个 .md」：库里只存一份；导出按日期分文件夹后，
+/// 每天各自自包含（同一天内只放一份，跨天各放一份，方便单独拿走一天）。
 void main() {
   final dll = _locateSqlite3();
   if (dll != null) {
@@ -24,7 +24,7 @@ void main() {
   }
   final skip = dll == null;
 
-  test('共用附件：库内一份、导出目录一份，每篇 .md 都带引用', () async {
+  test('共用附件：库内一份，导出按日期分目录，每篇 .md 都带引用', () async {
     final temp = Directory.systemTemp.createTempSync('mdiary_share_');
     addTearDown(() {
       if (temp.existsSync()) temp.deleteSync(recursive: true);
@@ -64,16 +64,19 @@ void main() {
     final result = await io.exportAll(out.path);
 
     expect(result.entries, 2);
-    expect(result.attachments, 1, reason: '同 sha 只复制一次');
+    expect(result.attachments, 2, reason: '两天各一份，每天目录自包含');
 
-    final assets = Directory(p.join(out.path, 'assets'))
-        .listSync()
+    final exportedAssets = out
+        .listSync(recursive: true)
         .whereType<File>()
+        .where(
+          (file) => file.path.contains('${p.separator}assets${p.separator}'),
+        )
         .toList();
-    expect(assets, hasLength(1), reason: '导出目录里也只放一份');
+    expect(exportedAssets, hasLength(2), reason: '每天一份，同一天内不重复');
 
     final markdownFiles = out
-        .listSync()
+        .listSync(recursive: true)
         .whereType<File>()
         .where((file) => file.path.endsWith('.md'))
         .toList();

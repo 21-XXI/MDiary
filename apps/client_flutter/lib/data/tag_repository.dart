@@ -2,13 +2,17 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../core/ids.dart';
 import 'database.dart';
+import 'search_index.dart';
 
 /// 标签仓储：标签只作为「条目的多对多标记」，正文里不写 `#tag`，
 /// 导出时写进 front matter 的 `tags:`，导入时读回来。
 class TagRepository {
-  TagRepository(this._db);
+  TagRepository(this._db) : _search = SearchIndex(_db);
 
   final AppDatabase _db;
+
+  /// 标签也进全文索引（搜"旅行"能搜到打了该标签的日记）。
+  final SearchIndex _search;
 
   Database get _raw => _db.raw;
 
@@ -19,9 +23,7 @@ class TagRepository {
       'WHERE et.entry_id = ? ORDER BY t.name',
       <Object?>[entryId],
     );
-    return rows
-        .map((row) => row['name']! as String)
-        .toList(growable: false);
+    return rows.map((row) => row['name']! as String).toList(growable: false);
   }
 
   /// 全库「条目 -> 标签」，列表页/检索一次取完，避免逐行查询。
@@ -90,6 +92,7 @@ class TagRepository {
       _raw.execute('ROLLBACK');
       rethrow;
     }
+    _search.indexEntry(entryId);
   }
 
   /// 导入合并用：把 [names] 追加到已有标签上（不覆盖已有标签）。
@@ -111,6 +114,9 @@ class TagRepository {
     );
     if (rows.isEmpty) return false;
     final sourceId = rows.first['id']! as String;
+
+    // 重命名/合并会影响这些日记的标签词元，改完要重刷它们的索引。
+    final affected = _entryIdsOfTagNames(<String>[source, target]);
 
     _raw.execute('BEGIN');
     try {
@@ -138,6 +144,9 @@ class TagRepository {
         }
       }
       _raw.execute('COMMIT');
+      for (final entryId in affected) {
+        _search.indexEntry(entryId);
+      }
       return true;
     } catch (error) {
       _raw.execute('ROLLBACK');
@@ -153,16 +162,31 @@ class TagRepository {
     );
     if (rows.isEmpty) return false;
     final id = rows.first['id']! as String;
+    final affected = _entryIdsOfTagNames(<String>[name.trim()]);
     _raw.execute('BEGIN');
     try {
       _raw.execute('DELETE FROM entry_tags WHERE tag_id = ?', <Object?>[id]);
       _raw.execute('DELETE FROM tags WHERE id = ?', <Object?>[id]);
       _raw.execute('COMMIT');
+      for (final entryId in affected) {
+        _search.indexEntry(entryId);
+      }
       return true;
     } catch (error) {
       _raw.execute('ROLLBACK');
       rethrow;
     }
+  }
+
+  Set<String> _entryIdsOfTagNames(List<String> names) {
+    if (names.isEmpty) return <String>{};
+    final placeholders = List<String>.filled(names.length, '?').join(',');
+    final rows = _raw.select(
+      'SELECT DISTINCT et.entry_id AS id FROM entry_tags et '
+      'JOIN tags t ON t.id = et.tag_id WHERE t.name IN ($placeholders)',
+      names,
+    );
+    return rows.map((row) => row['id']! as String).toSet();
   }
 
   /// 每个标签被多少篇日记使用（标签管理页展示）。

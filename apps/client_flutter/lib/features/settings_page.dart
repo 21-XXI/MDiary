@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/app_info.dart';
 import '../core/formatters.dart';
 import '../data/data_root_migration.dart';
 import '../core/secret_store.dart';
@@ -12,6 +13,8 @@ import '../rag/rag_settings.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/widgets.dart';
+import 'backup_restore_dialog.dart';
+import 'update_dialog.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
@@ -88,10 +91,7 @@ class SettingsPage extends StatelessWidget {
                   const Divider(height: 20),
                   Row(
                     children: <Widget>[
-                      const SizedBox(
-                        width: 96,
-                        child: Text('界面字体'),
-                      ),
+                      const SizedBox(width: 96, child: Text('界面字体')),
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           key: ValueKey('ui-font-${state.uiFont}'),
@@ -118,14 +118,12 @@ class SettingsPage extends StatelessWidget {
                   const SizedBox(height: 10),
                   Row(
                     children: <Widget>[
-                      const SizedBox(
-                        width: 96,
-                        child: Text('编辑器字体'),
-                      ),
+                      const SizedBox(width: 96, child: Text('编辑器字体')),
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           key: ValueKey('editor-font-${state.editorFont}'),
-                          initialValue: _editorFonts.containsKey(state.editorFont)
+                          initialValue:
+                              _editorFonts.containsKey(state.editorFont)
                               ? state.editorFont
                               : _editorFonts.keys.first,
                           isDense: true,
@@ -172,7 +170,8 @@ class SettingsPage extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
               child: _RagModelsCard(state: state),
             ),
-          ),          const SectionLabel('数据'),
+          ),
+          const SectionLabel('数据'),
           Card(
             child: Column(
               children: <Widget>[
@@ -204,18 +203,14 @@ class SettingsPage extends StatelessWidget {
                 ListTile(
                   leading: const Icon(Icons.swap_horiz),
                   title: const Text('切换 / 新建库'),
-                  subtitle: const Text(
-                    '选一个装着 mdiary.sqlite 的目录；空目录会新建一个空库',
-                  ),
+                  subtitle: const Text('选一个装着 mdiary.sqlite 的目录；空目录会新建一个空库'),
                   onTap: () => _switchLibrary(context, state),
                 ),
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.library_add_outlined),
                   title: const Text('导入新库'),
-                  subtitle: const Text(
-                    '从目录里选一个 .sqlite / .db，作为新库导入并切换过去',
-                  ),
+                  subtitle: const Text('从目录里选一个 .sqlite / .db，作为新库导入并切换过去'),
                   onTap: () => _importLibrary(context, state),
                 ),
                 const Divider(height: 1),
@@ -237,23 +232,51 @@ class SettingsPage extends StatelessWidget {
                 ),
                 const Divider(height: 1),
                 ListTile(
+                  leading: const Icon(Icons.restore),
+                  title: const Text('还原备份'),
+                  subtitle: const Text('从 backups 里的快照恢复；覆盖前会先备份当前库，AI 索引会重建'),
+                  onTap: () => showBackupRestore(context, state: state),
+                ),
+                const Divider(height: 1),
+                ListTile(
                   leading: const Icon(Icons.compress),
                   title: const Text('压缩数据库'),
                   subtitle: const Text('删除大量日记/附件后回收文件空间（VACUUM）'),
                   onTap: () => _compactDatabase(context, state),
-                ),                const Divider(height: 1),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.manage_search),
+                  title: const Text('重建搜索索引'),
+                  subtitle: const Text('搜索与正文不一致时重建（搬家、导入旧库、手改库之后）'),
+                  onTap: () {
+                    state.rebuildSearchIndex();
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(const SnackBar(content: Text('搜索索引已重建')));
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.history_toggle_off),
+                  title: const Text('历史版本保留'),
+                  subtitle: Text(
+                    '最近 ${state.revisionKeep} 版必留；更早的每天留一版、'
+                    '保留 ${state.revisionDailyDays} 天',
+                  ),
+                  onTap: () => _editRevisionRetention(context, state),
+                ),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.sell_outlined),
                   title: const Text('标签管理'),
                   subtitle: const Text('重命名 / 删除标签，并查看每个标签的篇数'),
                   onTap: () => _manageTags(context, state),
-                ),                const Divider(height: 1),
+                ),
+                const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.merge_type),
                   title: const Text('合并库'),
-                  subtitle: const Text(
-                    '把另一个库按 id 合并进来（同 id 保留较新的，附件按内容去重）',
-                  ),
+                  subtitle: const Text('把另一个库按 id 合并进来（同 id 保留较新的，附件按内容去重）'),
                   onTap: () => _mergeLibrary(context, state),
                 ),
                 if (state.dataRootNotice != null) ...<Widget>[
@@ -332,16 +355,17 @@ class SettingsPage extends StatelessWidget {
                         _clearAttachmentCache(context, state);
                       }
                     },
-                    itemBuilder: (menuContext) => const <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
-                        value: 'open',
-                        child: Text('在资源管理器中打开'),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'clear',
-                        child: Text('清空缓存'),
-                      ),
-                    ],
+                    itemBuilder: (menuContext) =>
+                        const <PopupMenuEntry<String>>[
+                          PopupMenuItem<String>(
+                            value: 'open',
+                            child: Text('在资源管理器中打开'),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'clear',
+                            child: Text('清空缓存'),
+                          ),
+                        ],
                   ),
                 ),
                 const Divider(height: 1),
@@ -370,14 +394,16 @@ class SettingsPage extends StatelessWidget {
                   leading: const Icon(Icons.file_download_outlined),
                   title: const Text('整库导出'),
                   subtitle: const Text(
-                    '每篇一个 .md，附件放入 assets/，可直接用 Typora / VS Code 打开',
+                    '打包成 zip：年/日期/每篇 .md，附件进 assets/，子笔记进 notes/',
                   ),
                   onTap: () async {
                     final result = await state.exportLibrary();
                     if (result != null && context.mounted) {
                       _snack(
                         context,
-                        '已导出 ${result.entries} 篇日记到 ${result.directory}',
+                        '已导出 ${result.entries} 篇日记'
+                        '（附件 ${result.attachments}、子笔记 ${result.notes}）'
+                        '到 ${result.archivePath ?? result.directory}',
                       );
                     }
                   },
@@ -429,14 +455,20 @@ class SettingsPage extends StatelessWidget {
           ),
           const SectionLabel('关于'),
           Card(
-            child: ListTile(
-              leading: const Icon(Icons.info_outline),
-              title: const Text('MDiary v2.10.5'),
-              subtitle: Text(
-                'Markdown 日记 · 本地 SQLite 存储 · 附件内容寻址\n'
-                '运行于 ${Platform.operatingSystem} ${Platform.version.split(' ').first}',
-                style: theme.textTheme.bodySmall,
-              ),
+            child: Column(
+              children: <Widget>[
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: const Text('MDiary $appVersionLabel'),
+                  subtitle: Text(
+                    'Markdown 日记 · 本地 SQLite 存储 · 附件内容寻址\n'
+                    '运行于 ${Platform.operatingSystem} ${Platform.version.split(' ').first}',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                const Divider(height: 1),
+                const _CheckUpdateTile(),
+              ],
             ),
           ),
         ],
@@ -492,9 +524,8 @@ class SettingsPage extends StatelessWidget {
     AppState state,
     String dir,
   ) async {
-    final hasDatabase = File(
-      p.join(dir, DataRootMigration.databaseName),
-    ).existsSync();
+    final hasDatabase = File(p.join(dir, DataRootMigration.databaseName))
+        .existsSync();
     if (!hasDatabase) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -538,11 +569,7 @@ class SettingsPage extends StatelessWidget {
       _snack(context, '目录里没有 .sqlite / .db 文件');
       return;
     }
-    final picked = await _pickDatabaseFile(
-      context,
-      '选择要导入为新库的文件',
-      candidates,
-    );
+    final picked = await _pickDatabaseFile(context, '选择要导入为新库的文件', candidates);
     if (picked == null || !context.mounted) return;
 
     final name = await showDialog<String>(
@@ -574,9 +601,7 @@ class SettingsPage extends StatelessWidget {
     BuildContext context,
     AppState state,
   ) async {
-    final directory = await state.pickDirectory(
-      title: '选择要合并进来的库所在目录',
-    );
+    final directory = await state.pickDirectory(title: '选择要合并进来的库所在目录');
     if (directory == null || !context.mounted) return;
     final candidates = _findDatabaseFiles(Directory(directory));
     if (!context.mounted) return;
@@ -584,11 +609,7 @@ class SettingsPage extends StatelessWidget {
       _snack(context, '目录里没有 .sqlite / .db 文件');
       return;
     }
-    final picked = await _pickDatabaseFile(
-      context,
-      '选择要合并进当前库的文件',
-      candidates,
-    );
+    final picked = await _pickDatabaseFile(context, '选择要合并进当前库的文件', candidates);
     if (picked == null || !context.mounted) return;
 
     final confirmed = await showDialog<bool>(
@@ -662,7 +683,10 @@ class SettingsPage extends StatelessWidget {
     final result = <File>[];
     if (!directory.existsSync()) return result;
     try {
-      for (final entity in directory.listSync(recursive: true, followLinks: false)) {
+      for (final entity in directory.listSync(
+        recursive: true,
+        followLinks: false,
+      )) {
         if (result.length >= maxFiles) break;
         if (entity is! File) continue;
         final name = p.basename(entity.path).toLowerCase();
@@ -734,15 +758,15 @@ class SettingsPage extends StatelessWidget {
                         },
                         itemBuilder: (menuContext) =>
                             const <PopupMenuEntry<String>>[
-                          PopupMenuItem<String>(
-                            value: 'rename',
-                            child: Text('重命名'),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'delete',
-                            child: Text('删除'),
-                          ),
-                        ],
+                              PopupMenuItem<String>(
+                                value: 'rename',
+                                child: Text('重命名'),
+                              ),
+                              PopupMenuItem<String>(
+                                value: 'delete',
+                                child: Text('删除'),
+                              ),
+                            ],
                       ),
                     ),
                 ],
@@ -759,6 +783,7 @@ class SettingsPage extends StatelessWidget {
       ),
     );
   }
+
   static String _lastBackupLabel(AppState state) {
     final backups = state.listBackups();
     if (backups.isEmpty) return '还没有备份；点一下生成快照（自动保留最近 7 份）';
@@ -811,6 +836,91 @@ class SettingsPage extends StatelessWidget {
     }
   }
 
+  static Future<void> _editRevisionRetention(
+    BuildContext context,
+    AppState state,
+  ) async {
+    var keep = state.revisionKeep;
+    var dailyDays = state.revisionDailyDays;
+    List<int> withCurrent(List<int> choices, int current) {
+      final list = <int>[...choices];
+      if (!list.contains(current)) list.add(current);
+      list.sort();
+      return list;
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setState) {
+          final keepOptions = withCurrent(AppState.revisionKeepChoices, keep);
+          final dayOptions = withCurrent(
+            AppState.revisionDailyDaysChoices,
+            dailyDays,
+          );
+          return AlertDialog(
+            title: const Text('历史版本保留'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                DropdownButtonFormField<int>(
+                  initialValue: keep,
+                  decoration: const InputDecoration(
+                    labelText: '最近保留版数（每篇/每子笔记）',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: <DropdownMenuItem<int>>[
+                    for (final option in keepOptions)
+                      DropdownMenuItem<int>(
+                        value: option,
+                        child: Text('$option 版'),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setState(() => keep = value);
+                  },
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<int>(
+                  initialValue: dailyDays,
+                  decoration: const InputDecoration(
+                    labelText: '更早版本按天保留天数',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: <DropdownMenuItem<int>>[
+                    for (final option in dayOptions)
+                      DropdownMenuItem<int>(
+                        value: option,
+                        child: Text('$option 天'),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setState(() => dailyDays = value);
+                  },
+                ),
+              ],
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: const Text('保存'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (saved != true) return;
+    state.setRevisionRetention(keep: keep, dailyDays: dailyDays);
+    if (context.mounted) {
+      _snack(context, '历史版本保留已设为：最近 $keep 版 + 更早每天留一版保留 $dailyDays 天');
+    }
+  }
+
   static Future<void> _backupDatabase(
     BuildContext context,
     AppState state,
@@ -835,8 +945,10 @@ class SettingsPage extends StatelessWidget {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('压缩数据库？'),
-        content: const Text('会整理数据库文件、释放已删除内容占用的空间，内容不变。'
-            '数据量大时界面会短暂无响应。'),
+        content: const Text(
+          '会整理数据库文件、释放已删除内容占用的空间，内容不变。'
+          '数据量大时界面会短暂无响应。',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -867,8 +979,10 @@ class SettingsPage extends StatelessWidget {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('清空附件缓存？'),
-        content: const Text('附件字节都在数据库里，缓存只是预览/打开用的副本；'
-            '清空后第一次预览会重新生成。'),
+        content: const Text(
+          '附件字节都在数据库里，缓存只是预览/打开用的副本；'
+          '清空后第一次预览会重新生成。',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -890,6 +1004,7 @@ class SettingsPage extends StatelessWidget {
       if (context.mounted) _snack(context, '清空失败：$error');
     }
   }
+
   static void _snack(BuildContext context, String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -1044,10 +1159,7 @@ class _RagModelsCardState extends State<_RagModelsCard> {
             spacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              OutlinedButton(
-                onPressed: _test,
-                child: const Text('测试连接'),
-              ),
+              OutlinedButton(onPressed: _test, child: const Text('测试连接')),
               if (_status != null)
                 Text(
                   _status!,
@@ -1070,6 +1182,7 @@ class _RagModelsCardState extends State<_RagModelsCard> {
     );
   }
 }
+
 const Map<String, String> _uiFonts = <String, String>{
   '': '默认（系统回落）',
   'Microsoft YaHei UI': '微软雅黑 UI',
@@ -1085,6 +1198,7 @@ const Map<String, String> _editorFonts = <String, String>{
   'Courier New': 'Courier New',
   'Microsoft YaHei UI': '微软雅黑（非等宽）',
 };
+
 /// 统一模型管理：模型配置 + 角色映射。
 class _ModelsCard extends StatelessWidget {
   const _ModelsCard({required this.state});
@@ -1102,7 +1216,7 @@ class _ModelsCard extends StatelessWidget {
           children: <Widget>[
             Expanded(
               child: Text(
-                '按角色取模型：一套配置可被多个角色复用；问答/生成/向量优先用这里的映射，未配置时回退到下方旧设置。',
+                '按角色取模型：一套配置可被多个角色复用；问答/生成/向量都从这里取，未配置时用内置默认。',
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -1118,17 +1232,18 @@ class _ModelsCard extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         if (registry.profiles.isEmpty)
-          Text(
-            '还没有模型配置；首次启动会从旧设置自动迁移一套。',
-            style: theme.textTheme.bodySmall,
-          )
+          Text('还没有模型配置；首次启动会从旧设置自动迁移一套。', style: theme.textTheme.bodySmall)
         else
           for (final profile in registry.profiles)
             ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
               leading: Icon(
-                profile.isCloud ? Icons.cloud_outlined : Icons.computer,
+                profile.isCloud
+                    ? Icons.cloud_outlined
+                    : profile.isBuiltin
+                    ? Icons.memory
+                    : Icons.computer,
                 size: 18,
               ),
               title: Text(profile.name),
@@ -1147,9 +1262,7 @@ class _ModelsCard extends StatelessWidget {
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: Text(
-                            error ?? '${profile.name} 连接正常',
-                          ),
+                          content: Text(error ?? '${profile.name} 连接正常'),
                         ),
                       );
                     },
@@ -1188,8 +1301,11 @@ class _ModelsCard extends StatelessWidget {
               ),
               Expanded(
                 child: DropdownButtonFormField<String>(
-                  key: ValueKey('role-${role.name}-${registry.roleProfiles[role]}'),
-                  initialValue: registry.byId(registry.roleProfiles[role]) == null
+                  key: ValueKey(
+                    'role-${role.name}-${registry.roleProfiles[role]}',
+                  ),
+                  initialValue:
+                      registry.byId(registry.roleProfiles[role]) == null
                       ? '__none__'
                       : registry.roleProfiles[role]!,
                   isDense: true,
@@ -1252,7 +1368,7 @@ class _ModelsCard extends StatelessWidget {
           const SizedBox(height: 8),
         ],
         Text(
-          '云端 Key 用 Windows DPAPI 加密；向量角色只支持本地 Ollama。',
+          '云端 Key 用 Windows DPAPI 加密；向量角色只支持内置引擎。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -1264,13 +1380,27 @@ class _ModelsCard extends StatelessWidget {
   Future<void> _edit(BuildContext context, {ModelProfile? existing}) async {
     final nameController = TextEditingController(text: existing?.name ?? '');
     final baseController = TextEditingController(
-      text: existing?.baseUrl ?? RagSettings.defaultBaseUrl,
+      text: existing?.baseUrl ?? '',
     );
     final modelController = TextEditingController(
-      text: existing?.model ?? RagSettings.defaultGenerateModel,
+      text: existing?.model ?? 'qwen3-8b',
     );
     final keyController = TextEditingController();
-    var provider = existing?.provider ?? 'ollama';
+    final tempController = TextEditingController(
+      text: '${existing?.temperature ?? 0.3}',
+    );
+    final maxTokensController = TextEditingController(
+      text: (existing?.maxTokens ?? 0) > 0 ? '${existing!.maxTokens}' : '',
+    );
+    final timeoutController = TextEditingController(
+      text: (existing?.timeoutMs ?? 0) > 0
+          ? '${(existing!.timeoutMs / 1000).round()}'
+          : '',
+    );
+    final numCtxController = TextEditingController(
+      text: (existing?.numCtx ?? 0) > 0 ? '${existing!.numCtx}' : '',
+    );
+    var provider = existing?.provider ?? 'llama';
 
     final result = await showDialog<ModelProfile>(
       context: context,
@@ -1297,34 +1427,62 @@ class _ModelsCard extends StatelessWidget {
                     border: OutlineInputBorder(),
                   ),
                   items: const <DropdownMenuItem<String>>[
-                    DropdownMenuItem(value: 'ollama', child: Text('本地 Ollama')),
+                    DropdownMenuItem(
+                      value: 'llama',
+                      child: Text('内置引擎（llama.cpp，GPU 加速）'),
+                    ),
                     DropdownMenuItem(
                       value: 'openai',
                       child: Text('云端（OpenAI 兼容）'),
                     ),
                   ],
                   onChanged: (value) {
-                    if (value != null) setDialogState(() => provider = value);
+                    if (value == null) return;
+                    setDialogState(() {
+                      provider = value;
+                      // 带冒号的模型名（如 qwen3:8b）切到内置时换成目录默认名
+                      if (value == 'llama' && modelController.text.contains(':')) {
+                        modelController.text = 'qwen3-8b';
+                      }
+                    });
                   },
                 ),
                 const SizedBox(height: 10),
-                TextField(
-                  controller: baseController,
-                  decoration: InputDecoration(
-                    labelText: provider == 'ollama' ? 'Ollama 地址' : '云端地址',
-                    hintText: provider == 'ollama'
-                        ? RagSettings.defaultBaseUrl
-                        : RagSettings.defaultCloudBaseUrl,
-                    border: const OutlineInputBorder(),
+                if (provider == 'llama')
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(dialogContext).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '随程序内置 llama-server，自动探测并选择后端：'
+                      'CUDA → Vulkan → CPU（GPU 加速，启动失败逐级降级）。\n'
+                      '默认模型：qwen3-8b（对话/生成）、bge-m3（向量），'
+                      '首次使用自动下载（约 4.7 / 1.1 GB，断点续传，国内走镜像）。\n'
+                      '也可把任意 GGUF 放到 llama/models/ 后填文件名。',
+                      style: Theme.of(dialogContext).textTheme.labelSmall,
+                    ),
+                  )
+                else
+                  TextField(
+                    controller: baseController,
+                    decoration: InputDecoration(
+                      labelText: '云端地址',
+                      hintText: RagSettings.defaultCloudBaseUrl,
+                      border: const OutlineInputBorder(),
+                    ),
                   ),
-                ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: modelController,
-                  decoration: const InputDecoration(
-                    labelText: '模型名',
-                    hintText: '例如 qwen3:8b / gpt-4o-mini',
-                    border: OutlineInputBorder(),
+                  decoration: InputDecoration(
+                    labelText: provider == 'llama' ? 'GGUF 模型文件' : '模型名',
+                    hintText: provider == 'llama'
+                        ? '例如 qwen3-8b.gguf（llama/models/ 下的文件名）'
+                        : '云端服务提供的模型名',
+                    border: const OutlineInputBorder(),
                   ),
                 ),
                 if (provider == 'openai') ...<Widget>[
@@ -1340,6 +1498,75 @@ class _ModelsCard extends StatelessWidget {
                     ),
                   ),
                 ],
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '高级参数（留空用默认）',
+                    style: Theme.of(dialogContext).textTheme.labelSmall,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 228,
+                      child: TextField(
+                        controller: tempController,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: '温度',
+                          hintText: '0.3',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 228,
+                      child: TextField(
+                        controller: maxTokensController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: '输出上限（tokens）',
+                          hintText: '默认 4096',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 228,
+                      child: TextField(
+                        controller: timeoutController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: '超时（秒）',
+                          hintText: '默认 180',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 228,
+                      child: TextField(
+                        controller: numCtxController,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: '上下文 num_ctx',
+                          hintText: '默认',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -1353,15 +1580,22 @@ class _ModelsCard extends StatelessWidget {
                 final name = nameController.text.trim();
                 final model = modelController.text.trim();
                 if (name.isEmpty || model.isEmpty) return;
-                final base = baseController.text.trim().isEmpty
-                    ? (provider == 'ollama'
-                          ? RagSettings.defaultBaseUrl
-                          : RagSettings.defaultCloudBaseUrl)
+                final base = provider == 'llama'
+                    ? ''
+                    : baseController.text.trim().isEmpty
+                    ? RagSettings.defaultCloudBaseUrl
                     : baseController.text.trim();
                 final key = keyController.text.trim();
+                final temperature = double.tryParse(tempController.text.trim());
+                final maxTokens = int.tryParse(maxTokensController.text.trim());
+                final timeoutSeconds = double.tryParse(
+                  timeoutController.text.trim(),
+                );
+                final numCtx = int.tryParse(numCtxController.text.trim());
                 Navigator.of(dialogContext).pop(
                   ModelProfile(
-                    id: existing?.id ??
+                    id:
+                        existing?.id ??
                         'p-${DateTime.now().microsecondsSinceEpoch}',
                     name: name,
                     provider: provider,
@@ -1370,7 +1604,12 @@ class _ModelsCard extends StatelessWidget {
                     apiKeyCipher: key.isEmpty
                         ? (existing?.apiKeyCipher ?? '')
                         : SecretStore.protect(key),
-                    temperature: existing?.temperature ?? 0.3,
+                    temperature: temperature ?? existing?.temperature ?? 0.3,
+                    maxTokens: maxTokens ?? existing?.maxTokens ?? 0,
+                    timeoutMs: timeoutSeconds == null
+                        ? (existing?.timeoutMs ?? 0)
+                        : (timeoutSeconds * 1000).round(),
+                    numCtx: numCtx ?? existing?.numCtx ?? 0,
                   ),
                 );
               },
@@ -1384,13 +1623,18 @@ class _ModelsCard extends StatelessWidget {
     baseController.dispose();
     modelController.dispose();
     keyController.dispose();
+    tempController.dispose();
+    maxTokensController.dispose();
+    timeoutController.dispose();
+    numCtxController.dispose();
     if (result != null) state.upsertModelProfile(result);
   }
 }
+
 /// 近 7 天各角色模型调用健康度（读 `<数据目录>/model_stats.jsonl`）。
 ///
 /// 只做展示：成功率、平均耗时、调用次数；失败率高标红，方便一眼发现
-/// 「云端 Key 挂了」「本地模型没拉」这类问题。
+/// 「云端 Key 挂了」「内置模型没下载」这类问题。
 class _ModelHealthCard extends StatefulWidget {
   const _ModelHealthCard({required this.state});
 
@@ -1419,7 +1663,10 @@ class _ModelHealthCardState extends State<_ModelHealthCard> {
             Row(
               children: <Widget>[
                 Expanded(
-                  child: Text('模型健康度（近 7 天）', style: theme.textTheme.titleSmall),
+                  child: Text(
+                    '模型健康度（近 7 天）',
+                    style: theme.textTheme.titleSmall,
+                  ),
                 ),
                 IconButton(
                   tooltip: '刷新',
@@ -1484,5 +1731,45 @@ class _ModelHealthCardState extends State<_ModelHealthCard> {
       if (value.name == role) return value.label;
     }
     return role.isEmpty ? '未分角色' : role;
+  }
+}
+
+/// 「检查更新」一行：点一下查 GitHub Releases，有新版直接弹更新对话框。
+class _CheckUpdateTile extends StatefulWidget {
+  const _CheckUpdateTile();
+
+  @override
+  State<_CheckUpdateTile> createState() => _CheckUpdateTileState();
+}
+
+class _CheckUpdateTileState extends State<_CheckUpdateTile> {
+  bool _checking = false;
+
+  Future<void> _check() async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    final message = await checkForUpdatesInteractive(context);
+    if (!mounted) return;
+    setState(() => _checking = false);
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: const Icon(Icons.system_update_alt),
+      title: const Text('检查更新'),
+      subtitle: const Text('从 GitHub Releases 获取新版本，下载后自动覆盖重启'),
+      trailing: _checking
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.chevron_right),
+      onTap: _checking ? null : _check,
+    );
   }
 }

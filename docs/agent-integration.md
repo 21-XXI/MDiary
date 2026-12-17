@@ -93,7 +93,7 @@ MCP 的 agent（Qwen Code / Claude / DSH 等）。协议与工具逻辑在 `lib/
 | `get_soul` | — | `rag/soul.md` 全文（Markdown） |
 | `get_daily_report` | `date` | 当天日报全文（Markdown；report 表优先，文件回落） |
 | `list_tags` | — | 标签 + 篇数（JSON） |
-| `ask_diary` | `question` | 综合回答（JSON：answer/queries/sources）；需本机 Ollama 交互模型 |
+| `ask_diary` | `question` | 综合回答（JSON：answer/queries/sources）；需内置引擎对话模型 |
 | `agent_ask` | `question` | 受限工具循环 agent（只读工具，步数上限取 agents.json maxSteps）的最终回答 |
 | `create_entry`（--allow-write） | `title`/`body`/`date` | 新建日记，返回 id |
 | `append_entry`（--allow-write） | `id`/`text` | 向已有日记追加正文 |
@@ -118,7 +118,7 @@ MCP CLI 进程没有宿主，之前那段暴露逻辑永远不会注册，已删
 ### 启动与配置
 
 ```bash
-dart run tool/mcp_server.dart --root <库目录或数据目录> [--model bge-m3] [--base-url <url>]
+dart run tool/mcp_server.dart --root <库目录或数据目录> [--model bge-m3]
 ```
 
 Qwen Code（`~/.qwen/settings.json`，本机已配好）：
@@ -144,7 +144,7 @@ DSH 若支持 MCP 亦然；不支持时继续用 §2 的 CLI 方式。
 - **只读**：日记库与索引库都以只读连接打开（不迁移、不写 PRAGMA）；app 在写时 WAL 允许并发读。
   唯一副作用：`get_attachment` 可能重建附件磁盘缓存（缓存本就设计为可重建）。
 - **回收站条目不可见**；错误消息不含日记正文；stdout 只走协议，日志在 stderr。
-- `search_diary` 需要 Ollama embedding（默认 bge-m3）；**模型不可用时自动退化为关键词检索**。
+- `search_diary` 需要内置引擎 embedding（默认 bge-m3）；**模型不可用时自动退化为关键词检索**。
   索引未建立时报错并给出重建指引（应用内「重建索引」或 `rag_search --reindex`）。
 - **多库**：`--root` 指到哪个库目录就读哪个库；指数据目录时读默认库 `db/`。
   要接当前库以外的库，把 `--root` 换成对应库目录（见 `libraries.json`）。

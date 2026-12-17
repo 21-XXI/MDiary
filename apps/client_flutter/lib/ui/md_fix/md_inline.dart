@@ -3,6 +3,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import 'md_links.dart';
 import 'md_widgets.dart';
 
 /// 行内语法集合（与 Obsidian 对齐的一批小修）。
@@ -114,7 +115,8 @@ class MdMathInlineBuilder extends MarkdownElementBuilder {
       tex,
       mathStyle: MathStyle.text,
       textStyle: parentStyle ?? preferredStyle ?? const TextStyle(),
-      onErrorFallback: (error) => MathErrorChip(tex: tex, message: error.message),
+      onErrorFallback: (error) =>
+          MathErrorChip(tex: tex, message: error.message),
     );
   }
 }
@@ -158,6 +160,38 @@ class MdWikiLinkBuilder extends MarkdownElementBuilder {
     final display = element.attributes['display'] ?? element.textContent;
     final scheme = Theme.of(context).colorScheme;
     final base = (preferredStyle ?? parentStyle ?? const TextStyle());
+    // 附件组引用：文件夹样式的组卡片，点击弹列表选文件打开。
+    if (slug.startsWith(attachmentGroupPrefix)) {
+      final group = slug.substring(attachmentGroupPrefix.length);
+      return GestureDetector(
+        onTap: slug.isEmpty ? null : () => onTap(slug, heading),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          decoration: BoxDecoration(
+            color: scheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                Icons.folder_outlined,
+                size: 14,
+                color: scheme.onSecondaryContainer,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                group.isEmpty ? '附件组' : group,
+                style: base.copyWith(
+                  color: scheme.onSecondaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return GestureDetector(
       onTap: slug.isEmpty ? null : () => onTap(slug, heading),
       child: Text(
