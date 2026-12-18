@@ -558,7 +558,7 @@ class McpServer {
     }
     var k = 5;
     final rawK = args['k'];
-    if (rawK is num) k = rawK.toInt().clamp(1, 50);
+    if (rawK is num) k = rawK.toInt().clamp(1, 20);
     final hits = await service.search(query.trim(), k: k);
     return jsonEncode(<String, Object?>{
       'query': query.trim(),
@@ -581,11 +581,28 @@ class McpServer {
       throw McpToolError('条目不存在（或已在回收站）');
     }
     final refs = attachments.listByEntry(entry.id);
+    // 正文分页：默认 6000 字符，max_chars=0 取全文，offset 续读。
+    final body = entry.bodyMd;
+    final total = body.length;
+    final maxChars = args['max_chars'] is num
+        ? (args['max_chars'] as num).toInt().clamp(0, 1000000)
+        : 6000;
+    var offset = args['offset'] is num ? (args['offset'] as num).toInt() : 0;
+    if (offset < 0) offset = 0;
+    if (offset > total) offset = total;
+    final end = maxChars == 0 || offset + maxChars >= total
+        ? total
+        : offset + maxChars;
+    final truncated = end < total;
     return jsonEncode(<String, Object?>{
       'id': entry.id,
       'title': entry.title,
       'date': ChunkerDate.format(entry.entryDate),
-      'body_md': entry.bodyMd,
+      'body_md': body.substring(offset, end),
+      'body_total_chars': total,
+      'body_offset': offset,
+      'body_truncated': truncated,
+      if (truncated) 'body_next_offset': end,
       'tags': tags.tagsOf(entry.id),
       'pinned': entry.pinned,
       'rev': entry.rev,
@@ -909,7 +926,7 @@ class McpServer {
               },
               'k': <String, Object?>{
                 'type': 'integer',
-                'description': '返回条数，默认 5，范围 1–50',
+                'description': '返回条数，默认 5，范围 1–20',
               },
             },
             'required': <String>['query'],
@@ -919,8 +936,10 @@ class McpServer {
           'name': 'get_entry',
           'annotations': <String, Object?>{'readOnlyHint': true},
           'description':
-              '取单篇日记全文（JSON：标题/正文 Markdown/日期/标签/附件列表）。'
-              'id 与 date 二选一；date 返回当天最近更新的一篇（主文件）。回收站条目不可见。',
+              '取单篇日记（JSON：标题/正文 Markdown/日期/标签/附件列表）。'
+              'id 与 date 二选一；date 返回当天最近更新的一篇（主文件）。回收站条目不可见。'
+              '正文默认分页 6000 字符：body_truncated=true 时用 body_next_offset 续读，'
+              'max_chars=0 取全文。',
           'inputSchema': <String, Object?>{
             'type': 'object',
             'properties': <String, Object?>{
@@ -928,6 +947,14 @@ class McpServer {
               'date': <String, Object?>{
                 'type': 'string',
                 'description': '日记归属日，YYYY-MM-DD',
+              },
+              'max_chars': <String, Object?>{
+                'type': 'integer',
+                'description': '正文最大字符数，默认 6000；0 = 全文',
+              },
+              'offset': <String, Object?>{
+                'type': 'integer',
+                'description': '正文起始偏移（续读用），默认 0',
               },
             },
           },

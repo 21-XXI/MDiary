@@ -182,6 +182,25 @@ Future<void> _runHeadless(AppState state, HeadlessRequest request) async {
       flush: true,
     );
     written = file.path;
+    // 只保留最近 50 份命令输出，防止 agent/ 目录无限增长。
+    final cmds = dir
+        .listSync()
+        .whereType<File>()
+        .where((f) {
+          final name = p.basename(f.path);
+          return name.startsWith('cmd-') && name.endsWith('.json');
+        })
+        .toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    if (cmds.length > 50) {
+      for (final old in cmds.take(cmds.length - 50)) {
+        try {
+          old.deleteSync();
+        } on Object {
+          // 被占用就跳过，不影响本次命令。
+        }
+      }
+    }
   } on Object catch (error) {
     payload['write_error'] = '$error';
   }

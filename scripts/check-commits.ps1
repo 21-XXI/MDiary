@@ -3,9 +3,10 @@
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 [-Count 10]
 # 退出码：0 全部合规；1 存在缺失段落的提交
 #
-# 实现说明：不用 `git log --format=%B` 再在 PowerShell 里做字符串匹配 ——
-# Windows PowerShell 5.1 读原生命令输出时按控制台代码页解码，中文会变乱码，
-# 导致「明明写了却匹配不到」。这里改用 `git log --grep`，让 Git 自己比对字节。
+# 实现说明：匹配仍在 Git 侧完成（字节比对，PS 5.1 下也不会有中文解码问题）。
+# 每条提交先用一次 `--all-match --grep×5` 判定「五段齐全」（1 次进程创建）；
+# 只有不合规的提交才逐段 --grep 定位缺失（最多 5 次）。
+# 相比旧实现（每条提交固定 5 次 --grep），10 条全合规时从 51 次进程降到 11 次。
 param(
     [int]$Count = 10
 )
@@ -21,23 +22,26 @@ if ($LASTEXITCODE -ne 0 -or -not $hashes) {
     exit 1
 }
 
+$grepAll = @()
+foreach ($section in $required) { $grepAll += "--grep=$section" }
+
 $failed = 0
 foreach ($hash in $hashes) {
     $short = $hash.Substring(0, 7)
     $subject = & git -C $repo log -1 --format='%s' $hash
+    $hit = & git -C $repo log -1 --format='%H' $hash --all-match @grepAll
+    if ($hit) {
+        Write-Host ("OK   {0} {1}" -f $short, $subject) -ForegroundColor DarkGray
+        continue
+    }
     $missing = @()
     foreach ($section in $required) {
-        $hit = & git -C $repo log -1 --format='%H' $hash --grep="$section"
-        if (-not $hit) { $missing += $section }
+        $one = & git -C $repo log -1 --format='%H' $hash --grep="$section"
+        if (-not $one) { $missing += $section }
     }
-    if ($missing.Count -gt 0) {
-        $failed++
-        Write-Host ("FAIL {0} {1}" -f $short, $subject) -ForegroundColor Red
-        Write-Host ("       缺少：{0}" -f ($missing -join '、')) -ForegroundColor Red
-    }
-    else {
-        Write-Host ("OK   {0} {1}" -f $short, $subject) -ForegroundColor DarkGray
-    }
+    $failed++
+    Write-Host ("FAIL {0} {1}" -f $short, $subject) -ForegroundColor Red
+    Write-Host ("       缺少：{0}" -f ($missing -join '、')) -ForegroundColor Red
 }
 
 Write-Host ""

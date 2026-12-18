@@ -25,7 +25,7 @@ cd apps/client_flutter
 flutter pub get
 flutter run -d windows          # 调试运行
 flutter analyze                 # 静态检查（门槛：0 issue）
-flutter test                    # 单测（含真实 SQLite 集成测试；v1.0.0 基线 625）
+flutter test                    # 单测（含真实 SQLite 集成测试；当前 631）
 ```
 
 打包用仓库根的脚本，**不要直接在中文路径下 `flutter build`**：
@@ -33,7 +33,8 @@ flutter test                    # 单测（含真实 SQLite 集成测试；v1.0.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1          # 增量构建
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Clean   # 清理后全量构建
-powershell -ExecutionPolicy Bypass -File scripts\verify.ps1         # 提示词重生成 + analyze + test + build + 冒烟
+powershell -ExecutionPolicy Bypass -File scripts\verify.ps1 -Local  # 本地提交门槛：analyze + test（提示词未变自动跳过生成）
+powershell -ExecutionPolicy Bypass -File scripts\verify.ps1         # 云端发布门槛：提示词重生成 + analyze + test + build + 冒烟
 ```
 
 > **为什么需要脚本**：Flutter 的 Windows 构建链（CMake → MSBuild）会把含中文的工程路径按
@@ -102,7 +103,23 @@ RAG 见 [`rag.md`](rag.md)：首页 ✦ 入口，三页签「问答 / 日报 / �
 powershell -ExecutionPolicy Bypass -File scripts\check-commits.ps1 -Count 10
 ```
 
-（实现上走 `git log --grep`，不用 PowerShell 读 `%B` —— PS 5.1 会按 GBK 解码导致中文匹配失败。）
+（匹配仍在 Git 侧完成，PS 5.1 下也无中文解码问题；每条提交先一次 `--all-match` 判五段齐全，不合规才逐段定位缺失。）
+
+## 版本推进（2026-12-18 新规）
+
+四段版本 `A.B.C.D`（pubspec `A.B.C+D`，Runner.rc 经 CMake 宏自动继承）：
+
+| 场景 | 命令 | 版本动作 | 门槛 |
+|---|---|---|---|
+| 本地提交 | `scripts\bump.ps1 -Local` | D+1，不打 tag | `verify.ps1 -Local`（analyze + test） |
+| 云端发布 | `scripts\bump.ps1 -Release` | C+1、D 归零，提交后打 tag `vA.B.C.D` | `verify.ps1` 全量 + `package.ps1` + `make-msi.ps1` |
+
+`bump.ps1` 同步 pubspec / `app_info.dart` / README 徽章与最新版文案 / Runner.rc 回落值，
+不自动 commit/tag（按提交规范自审后手动提交）；`-DryRun` 只预览不写。
+B（功能线）/ A（破坏性变更）手动调整。完整规则见 `docs/project.md` §12.2。
+
+冒烟测试（`smoke.ps1`）只终止与测试 exe **同路径**的 mdiary 进程，
+不影响已安装或正在运行的其他实例。
 
 ## 本机环境备注
 

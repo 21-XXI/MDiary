@@ -314,6 +314,53 @@ void main() {
     expect(badDate['isError'], true);
   }, skip: skip);
 
+  test('get_entry：正文默认分页 6000，offset 续读，max_chars=0 全文', () async {
+    final server = await buildServer();
+    final long = setupEntries.create(
+      deviceId: 'd',
+      date: DateTime(2026, 11, 2),
+      title: '长文',
+      body: '字' * 15000,
+    );
+    final first = jsonDecode(
+      textOf(await call(server, 'get_entry', <String, Object?>{'id': long.id})),
+    ) as Map<String, Object?>;
+    expect((first['body_md']! as String).length, 6000);
+    expect(first['body_total_chars'], 15000);
+    expect(first['body_offset'], 0);
+    expect(first['body_truncated'], true);
+    expect(first['body_next_offset'], 6000);
+
+    final second = jsonDecode(
+      textOf(await call(server, 'get_entry', <String, Object?>{
+        'id': long.id,
+        'offset': first['body_next_offset'],
+      })),
+    ) as Map<String, Object?>;
+    expect((second['body_md']! as String).length, 6000);
+    expect(second['body_offset'], 6000);
+    expect(second['body_next_offset'], 12000);
+
+    final last = jsonDecode(
+      textOf(await call(server, 'get_entry', <String, Object?>{
+        'id': long.id,
+        'offset': 12000,
+      })),
+    ) as Map<String, Object?>;
+    expect((last['body_md']! as String).length, 3000);
+    expect(last['body_truncated'], false);
+    expect(last.containsKey('body_next_offset'), false);
+
+    final full = jsonDecode(
+      textOf(await call(server, 'get_entry', <String, Object?>{
+        'id': long.id,
+        'max_chars': 0,
+      })),
+    ) as Map<String, Object?>;
+    expect((full['body_md']! as String).length, 15000);
+    expect(full['body_truncated'], false);
+  }, skip: skip);
+
   test('get_attachment：返回元数据与可用缓存路径', () async {
     final server = await buildServer();
     final entry = jsonDecode(

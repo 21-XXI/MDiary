@@ -142,6 +142,30 @@ void main() {
     );
   });
 
+  test('runAgentLoop：超长工具结果结构化截断（头+尾+标记）', () async {
+    var step = 0;
+    String? secondPrompt;
+    final long = '${'H' * 1100}${'M' * 900}${'T' * 400}';
+    final answer = await runAgentLoop(
+      complete: (prompt) async {
+        step++;
+        if (step == 2) secondPrompt = prompt;
+        return step == 1
+            ? '{"tool":"search_diary","args":{"query":"q"}}'
+            : '{"answer":"ok"}';
+      },
+      dispatch: (tool, args) async => long,
+      allowedTools: const <String>{'search_diary'},
+      question: 'q',
+    );
+    expect(answer, 'ok');
+    expect(secondPrompt, isNotNull);
+    expect(secondPrompt, contains('已截断 900 字符'));
+    expect(secondPrompt, contains('H' * 1100), reason: '头部保留');
+    expect(secondPrompt, contains('T' * 400), reason: '尾部保留');
+    expect(secondPrompt, isNot(contains('M' * 100)), reason: '中段被省略');
+  });
+
   testWidgets('抽屉开关 + Esc 收起 + 旧导航已删', (tester) async {
     final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
     final entries = EntryRepository(db);

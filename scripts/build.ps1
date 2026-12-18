@@ -9,7 +9,8 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -Clean
 param(
-    [switch]$Clean
+    [switch]$Clean,
+    [switch]$SkipPubGet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,9 +46,11 @@ try {
         flutter clean
     }
 
-    Write-Host "==> flutter pub get" -ForegroundColor Cyan
-    flutter pub get
-    if ($LASTEXITCODE -ne 0) { throw 'flutter pub get 失败' }
+    if (-not $SkipPubGet) {
+        Write-Host "==> flutter pub get" -ForegroundColor Cyan
+        flutter pub get
+        if ($LASTEXITCODE -ne 0) { throw 'flutter pub get 失败' }
+    }
 
     Write-Host "==> flutter build windows --release" -ForegroundColor Cyan
     # --no-tree-shake-icons：图标树摇会把「常量 IconData 没直接写在 Icon() 里」的图标

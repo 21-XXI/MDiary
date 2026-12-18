@@ -15,6 +15,7 @@ if ([string]::IsNullOrWhiteSpace($Exe)) {
 if (-not (Test-Path $Exe)) {
     throw "找不到可执行文件：$Exe（先跑 scripts\build.ps1）"
 }
+$Exe = (Resolve-Path -LiteralPath $Exe).Path
 
 $releasedDir = Split-Path -Parent $Exe
 $dataDir = Join-Path $releasedDir 'MDiaryData'
@@ -22,11 +23,19 @@ $dbFile = Join-Path $dataDir 'db\mdiary.sqlite'
 $failures = New-Object System.Collections.Generic.List[string]
 
 function Stop-MDiary {
-    Get-Process -Name 'mdiary' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    # 只杀与测试 exe 同路径的实例，不误杀用户正在运行的 mdiary（如安装版）。
+    Get-Process -Name 'mdiary' -ErrorAction SilentlyContinue |
+        Where-Object { try { $_.Path -eq $Exe } catch { $false } } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 600
 }
 
 Write-Host "==> 冒烟测试: $Exe" -ForegroundColor Cyan
+$others = @(Get-Process -Name 'mdiary' -ErrorAction SilentlyContinue |
+    Where-Object { try { $_.Path -ne $Exe } catch { $false } })
+if ($others.Count -gt 0) {
+    Write-Host "    [i] 检测到 $($others.Count) 个其他路径的 mdiary 实例，冒烟不影响它们" -ForegroundColor DarkGray
+}
 Stop-MDiary
 if (-not $KeepData) {
     Remove-Item $dataDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -47,7 +56,8 @@ if (Test-Path $dbFile) {
 # 2) 单实例：第二个进程应立刻退出
 $second = Start-Process -FilePath $Exe -PassThru
 Start-Sleep -Seconds 3
-$running = @(Get-Process -Name 'mdiary' -ErrorAction SilentlyContinue)
+$running = @(Get-Process -Name 'mdiary' -ErrorAction SilentlyContinue |
+    Where-Object { try { $_.Path -eq $Exe } catch { $false } })
 if ($running.Count -eq 1) {
     Write-Host '    [OK] 单实例互斥（第二次启动已退出）' -ForegroundColor Green
 } else {

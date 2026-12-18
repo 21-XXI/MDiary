@@ -122,7 +122,12 @@ Future<String> runAgentLoop({
       ),
     );
     onTool?.call(tool, args, result);
-    final clipped = result.length > 1500 ? result.substring(0, 1500) : result;
+    // 结构化截断：头 1100 + 尾 400 + 显式标记，避免硬切 JSON 让模型误判重试。
+    final clipped = result.length > 1500
+        ? '${result.substring(0, 1100)}\n'
+              '…[已截断 ${result.length - 1500} 字符]…\n'
+              '${result.substring(result.length - 400)}'
+        : result;
     observations.writeln(
       '[${ok ? tool : '$tool 失败($errorCode)'}] $clipped',
     );

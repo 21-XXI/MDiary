@@ -50,7 +50,7 @@
   - 2.0.7 RAG 独立界面：主界面导航栏新增入口，分「问答 / 日报 / 档案（soul.md）」三块；
     离线启动时自动**补全所有缺失的日报**。
 - 迭代目标3：RAG 稳定后再依次移植到 Android/iOS/macOS/Linux，并引入 Go 服务端同步（版本号 v3.0）
-  - 移植顺序：Android → macOS → Linux → iOS（iOS 需开发者账号与审核，风险最高放最后）。
+  - 移植顺序：Linux → macOS → Android（手机+平板）→ iOS（2026-12-18 调整，原 Android 先行；理由与完整方案见 §11）。
   - 移植内容：路径与权限（沙箱 / scoped storage）、分享与导出（share_plus / 文件选择器）、响应式布局与触屏交互。
   - 服务端：Go + PostgreSQL + pgvector，复用 v2.0 的 chunk / embedding，多端增量同步（条目级 LWW）。
 
@@ -61,7 +61,7 @@
 - 不做多人协作、共享日记、评论。
 - 不做 Web 端。
 - 不做插件系统与主题市场。
-- 不做图片编辑、OCR、语音转写。
+- 不做图片编辑（修改已有图片）、OCR、语音转写；手写/语音作为**新输入模态**另行立项（§11），识别类能力仍不做。
 - 不在 v1.0 支持导出 docx/pdf（最多提供打印预览）。
 - 不做 Android/iOS 之外的独立平板设计：平板仅按响应式布局顺带支持。
 - 不在同步阶段做自动合并（CRDT）：条目级 LWW + 冲突副本即可。
@@ -133,6 +133,7 @@
   至少包含范围、改动、发现的问题、风险与遗留、验证数据、回滚方式；纯文档提交可省略，
   但改代码/打包/改配置必须写。
 - 提交模板放 `.gitmessage`，`git config commit.template .gitmessage` 生效。
+- **版本号（2026-12-18 新规）**：四段 `A.B.C.D`，映射 pubspec `A.B.C+D`（Runner.rc 经 `FLUTTER_VERSION_*` 宏自动继承）。D=本地构建号，每次本地提交 +1；C=发布号，每次云端同步发布 +1 且 D 归零，打 tag `vA.B.C.D`；B=功能线、A=破坏性变更，手动。当前基线 **1.0.0.0**。门槛分级与自动化见 §12。
 
 ### 7.5 后端与同步（v3.0，本期仅预留字段）
 - Go 1.22+：路由 chi/fiber、驱动 pgx、查询 sqlc（或 GORM）；契约先行（OpenAPI）。
@@ -290,6 +291,9 @@ RAG 的产物统一放 `<库目录>/rag/`：索引可重建；`reports/` 与 `so
 
 ## 10. 交付状态（v1.0 / v1.1 / v1.1.1 / v2.0 / v2.1 / v2.2 / v2.3 / v2.3.1）
 
+> 本节为 v1.0–v2.7 阶段的历史记录（其后 v2.8–v2.18 未逐版登记，散见 git log 与 docs/reviews/）。
+> 版本已自 **1.0.0.0** 重新起算，最新基线、版本管理与开发队列见 **§12**。
+
 ### 10.1 已达成（对应第 3 节 Must Have）
 
 | 目标 | 状态 | 说明 |
@@ -411,3 +415,192 @@ RAG 的产物统一放 `<库目录>/rag/`：索引可重建；`reports/` 与 `so
 - **v3.0（多端 + 同步）**：`services/go_api/` 按 §7.5 起步，pgvector 复用 v2.0 的索引；客户端把写入
   改为「本地库 + 同步队列」双写，`rev` / `device_id` / `deleted_at` 已预留。
 - 开发命令：`scripts/verify.ps1`（analyze + test + build）、`scripts/build.ps1`（含 `--no-tree-shake-icons`）。
+
+## 11. v3.0 / v3.1 多端移植与手写笔记方案（2026-12-18 定稿）
+
+> 本章是 §4 迭代目标3 的展开与修订：桌面全量、移动降级、平板手机同移植；
+> 手写笔记本作为新输入模态立项（v3.x）。工时为单人规划口径，不含 Go 服务端（§7.5 另计）。
+
+### 11.1 总体决策
+
+- 桌面端（macOS/Linux）**全量移植**，与 Windows 功能对齐；移动端（Android/iOS）**功能降级**。
+- **平板与手机一起移植**：同一工程、同一产物（Android 单 APK 通吃手机/平板/折叠屏；iOS 默认 universal binary），差异只在响应式断点，不做平板专属设计（维持 §5 非目标）。
+- **移植顺序**：Linux → macOS → Android（手机+平板）→ iOS。桌面两站以 90%+ 代码复用率先验证平台抽象层（secret_store / app_paths / 拖拽等回落路径真跑一遍），Android 的 UI 重构放在抽象层验证之后，降低返工风险。
+- **移动端 RAG**：首发隐藏入口；云端模式列 v3.x（embedding 上云须过隐私开关）；本地索引 / embedding 始终留在桌面。
+
+### 11.2 平台抽象层（公共前置，约 1 周）
+
+| 耦合点 | 现状 | 方案 |
+|---|---|---|
+| core/system_open.dart | ShellExecuteW 通道 | 桌面已有 open/xdg-open 回落，零改动；移动端走系统分享/文档交互 |
+| core/clipboard_image.dart | GDI+ 仅 Windows | macOS/Linux 用 pasteboard 类包补齐；移动端相册选择替代 |
+| core/file_drop_channel.dart | WM_DROPFILES 自写通道 | 换 desktop_drop（覆盖三桌面端，删自写通道）；移动端 receive_sharing_intent 分享接收 |
+| core/secret_store.dart | DPAPI via ffi，非 Windows 明文回落 | 换 flutter_secure_storage（Keychain/Keystore/libsecret/DPAPI 全覆盖） |
+| core/app_paths.dart | exe 旁绿色版目录 + 目录迁移 | 桌面沿用（macOS 回退 Application Support、Linux ~/.local/share）；移动端 path_provider 沙箱，多库/换目录简化为沙箱内固定库 + 导入导出 |
+| rag/llama_engine、llama_cuda、updater | llama-server.exe / CUDA / 自更新 | macOS/Linux 用现成 llama-server 构建（macOS 走 Metal）；移动端隐藏，更新走商店 |
+
+UI 断点（手机/平板/桌面三档）：
+- < 600dp：单栏，列表 ↔ 编辑器整页切换，日历收进抽屉或顶部横滑条；
+- 600–840dp：两栏（列表 + 编辑器），三级导航收侧抽屉；
+- > 840dp：复用桌面三栏，星图/月历全开。
+- 星图保留：cosmos_layout 纯几何 + painter 原生可移植，滚轮缩放改 pinch；外接键盘沿用 Ctrl/Cmd 快捷键；分屏/Stage Manager 本质是窗口 resize，按 MediaQuery 响应。
+
+### 11.3 移动端功能矩阵
+
+- **保留**：编辑/预览/自动保存、时间轴+日历、搜索、标签、回收站、附件（相册/拍照/分享入口）、子笔记、附件组、导出（系统分享/SAF）。
+- **降级**：星图（pinch 交互）、多库（沙箱内固定库）。
+- **隐藏**：RAG 整页、蒸馏 skill、agent/MCP/headless 命令、自更新、拖拽/截图粘贴（由分享接收替代）。
+
+### 11.4 触屏新功能
+
+v3.0 首发：
+1. **分享接收**：任何 App 选中文字/图片/文件 → 分享 → MDiary → 追加进今天的日记（移动端「随手收集」主入口，桌面拖拽的对等物）；
+2. **拍照直入今日**：附件菜单加「拍照」，拍完 sha 入库挂到今天（image_picker）；
+3. **列表手势**：左滑删除进回收站、右滑置顶、长按多选批量打标签/导出；编辑器工具栏吸键盘上方（符号面板/附件/撤销现成能力换位置）；
+4. **生物识别应用锁**：local_auth（指纹/FaceID）；先做门锁，库加密（SQLCipher）仍留 v1.1；桌面端密码锁同步跟进，保持「锁」概念全端一致。
+
+v3.1：
+5. **桌面小组件速记**：Android widget / iOS 主屏+锁屏小组件，点一下直达「今天」（home_widget 类包 + 少量原生代码）；
+6. **语音附件**：record 录音 + audioplayers 播放；**不做转写**（§5 非目标不变）。
+
+不做：手写识别（HWR，识别类非目标）、定位/天气自动元数据（离线优先 + 隐私原则）。
+
+### 11.5 手写笔记本（v3.x，平板+笔主场景）
+
+定位：手写是**新输入模态**（同语音附件），不是「图片编辑」；平板+笔主场景，手机应急手写，桌面配数位板顺带支持。
+
+**存储：页级内容寻址（已定稿）**
+- 笔记本 = 一个小 manifest 附件（`.ink.json`：版本、页序、每页 sha + 页标题 + 背景模板）；每页 = 独立 blob（笔画 JSON）。
+- 改一页只新增该页 blob，未改动页零成本；800ms 自动保存只重写当前页（几十 KB 级），成本可接受。
+- 笔画点超集：`[x, y, pressure, tiltX, tiltY, dt]` + 笔型/颜色/宽度；鼠标端 pressure=1、tilt=0，跨端打开不丢信息。
+- 数据层侵入（唯一一处）：**GC 两级引用**——`referencedHashes()` 须展开 manifest 再回收，否则活页被当孤儿删掉；schema 迁移、GC、导出三处同步改，先做独立技术验证任务。
+- 同步红利：页级增量同步（manifest 页序 LWW + 页 blob 按 sha 幂等上传），「chunk = 传输单位」写进同步协议文档。
+
+**编辑与 UI**
+- 应用内画布编辑（查看器体系中唯一必须内置的类型），保存走 `updateContent` 换 sha 指针；三级导航/改名/附件组/历史快照复用。
+- 页缩略图条：增删、拖动重排；每页背景（空白/横线/网格）+ 页标题；缩略图 painter 现画或派生小 PNG 缓存（可重建）。
+- 规模软上限 **200 页/本**，超限提示拆本。
+- RAG：索引本名 + 各页标题；笔迹内容不可检索（不做 HWR），靠标题/备注兜底。
+
+**渲染策略（已定稿）**：书写时原生引擎（手感优先），保存后统一自研 painter（一致性优先），SVG 导出以统一渲染为准；接受笔迹观感轻微端差。
+
+**笔按端区分（已定稿）**
+
+| 档 | 平台 | 引擎 | 能力 |
+|---|---|---|---|
+| 原生墨水 | iPadOS/iOS | PencilKit（PKCanvasView） | 系统防误触、双击换笔、预测触点低延迟、压感/倾斜/方位角；PKDrawing ↔ JSON 转换为该端主要工作量 |
+| 原生墨水 | Android | androidx.ink（Jetpack Ink） | 低延迟原生渲染、S Pen/USI 笔、压感/倾斜 |
+| Flutter 指针+压感 | Windows | pointer 事件（Windows Ink 已映射 pressure），必要时 runner 补 WM_POINTER | 压感可用，防误触靠「仅触控笔」过滤 |
+| 基础档 | macOS/Linux | 纯 Dart 指针 | 鼠标/数位板基本书写，压感尽力而为 |
+
+收口为 `InkPlatform` 接口（`mdiary/ink` 通道）：原生端负责输入采集 + 书写中实时渲染，落笔转统一 JSON；静态显示与 SVG 导出走同一 painter。
+
+**导出**：正文引用具体页 `![](assets/<sha>-p<N>.svg)`；整本导出 = 每页一个 SVG + 索引 .md。整本合成 PDF 仍守 §5 非目标，记为候选。
+
+**分期**（叠在平板移植之上，合计 5–7 周）：
+- P1（纯 Dart，Windows 鼠标可验收）：manifest 格式 + GC 改造 + 多页 UI + 统一渲染/SVG 导出，2–3 周；
+- P2：PencilKit 接入 + PKDrawing 转换，1–2 周（含真笔延迟实测）；
+- P3：androidx.ink 接入，1–2 周；Windows Ink 压感润色顺带。
+- P1.5：board 无限画布 UI，约 +1 周（`mode` 字段在 P1 格式里定死）；星图集成约 1 周，依赖 P1 编辑器，可与 P2 并行。
+
+**board 模式（无限画布，2026-12-18 登记）**
+- 与多页笔记本同一格式家族：manifest 加 `mode: "pages" | "board"`；board 页尺寸 `bounds: auto`（无边界），翻页导航换成平移缩放，其余字段不变。
+- 存储：board 先按单页 blob 存（白板通常远小于 200 页笔记本，自动保存整板重写可接受）；空间分块（四叉树 tile 各自成 blob）预留字段，不进 MVP。
+- 引擎端差：androidx.ink 原生支持相机变换，Android board 无损；PencilKit 的 PKCanvasView 是固定画布区域，board 需视口同步，iPad board 可能先降级为「原生采集 + 统一渲染」（延迟优势打折），pages 模式不受影响——列入 P2 真笔实测项。
+- 交互/性能：移动端 pinch 平移 + 低缩放笔画抽稀（LOD）+ 视口裁剪 + Picture 缓存；PC 滚轮缩放 + 拖拽。同一 painter，不同细节阈值。
+- Apple 无边记（Freeform）无开放笔迹格式（仅导出 PDF/图片），不做往返互通；其导出物可当普通附件导入。
+
+**星图集成（2026-12-18 登记）**
+- 现状：`CosmosOrbit`「只画，不参与命中」，`hitTest` 只匹配日记星——附件星目前点不了，属新功能而非接线。
+- 布局层暴露附件节点坐标（相位的函数），`hitTest` 扩展附件命中类型；放大到一定级别后轨道停转，解决「点移动靶」手感。
+- 点击路由：附件星 → 手写本进应用内编辑器，其他类型暂维持系统打开；长按菜单「打开 / 编辑 / 定位到日记 / 导出 / 设组」。
+- 组可视化：同组附件点同色环/连线（tags 现成）；点组环 → 复用 `_openAttachmentGroup` 选文件弹窗 → 进查看/编辑，与正文 `[[组:名]]` 行为一致。
+- 编辑闭环：`updateContent` 只换 sha、`attachment.id` 不变 → 星图节点身份不漂移，state 通知重建 layout 即可。
+
+### 11.6 排期与工时汇总（单人，不含 Go 服务端）
+
+| 阶段 | 内容 | 估算 |
+|---|---|---|
+| 公共前置 | 平台抽象层收口（§11.2） | ~1 周 |
+| Linux | AppImage 打包、libsecret、字体路径 | ~1 周 |
+| macOS | 移植 + 签名公证（开发者账号 $99/年、沙箱 entitlements） | 1–2 周 |
+| Android | 手机+平板：响应式三档、触摸交互、SAF 导出、分享接收、触屏首发四项（§11.4） | 3–4 周 + 平板断点 ~1 周 |
+| iOS | 复用 Android 成果 + 审核风险 | 2–3 周 |
+| 手写 P1–P3 | §11.5 | 5–7 周（v3.x，可与同步并行） |
+| v3.1 | 小组件速记 + 语音附件 | 1–2 周 |
+
+注：估算为规划参考非承诺；每日 job「启动补跑」模型移动端仍成立，但须容忍进程被杀。
+
+### 11.7 验收补充
+
+- 真笔延迟与防误触实测（iPad/Android 各一台真机 + 真笔）；
+- 跨端打开保真：同一笔记本在原生端与统一渲染端观感差异可接受、信息不丢；
+- GC 两级引用回归：删本/删页/回收站恢复后无活页误删、无孤儿泄漏；
+- 移动端分享接收、拍照入库、生物识别锁、SAF 导出逐项手工验收；
+- 测试矩阵：手机 / 平板竖屏 / 平板横屏 / 分屏 resize 四形态。
+
+## 12. 全新开发阶段总览（2026-12-18）
+
+### 12.1 真实基线（v1.0.0.0）
+
+- **版本重置**：内部 2.x 迭代（至 v2.18）累积并入 v1.0.0.0 发布（commit `3247c2a`），历史发布说明在 `docs/_archive/`。当前 pubspec `1.0.0+0`、Runner.rc `1,0,0,0`、README 徽章 1.0.0.0。
+- **能力快照**（以 README 与 2026-12-11 AI 审计为准，§10 已过期）：
+  - 写作：渲染分块就地编辑、KaTeX/Mermaid/代码着色/Callout/表情、交互模块（todo/记账/阅读）、专注模式、独立撤销栈、长文懒渲染；
+  - 组织：三级导航覆盖层 + 月历、`[[wiki]]` 库级互链/反链/`![[嵌入]]`、`[[组:名]]`、FTS5 中文检索、标签改名合并、星图（年/月/周）；
+  - AI：内置 llama.cpp（CUDA→Vulkan→CPU 自动探测，CUDA ~915MB 按需下载），模型按需下载（hf-mirror、断点续传）；RAG 问答（简答/详答 + 来源快照）/日报/soul；Agent 助手（会话隔离、slash 命令、技能目录、权限三档、工具卡片、可停止）；学习计划/分词导入/蒸馏人设；MCP server；
+  - 数据与安全：附件字节入库（单文件 500MB 可配）、历史版本（10 分钟粒度）、备份还原、ZIP64 整库导出、多库切换合并、托盘/单实例/窗口记忆、检查 + 自动更新、MSI + zip 双包。
+- **质量**：v1.0.0 基线 625 测试（docs/development.md）；管线优化新增 2 个测试（MCP 分页、agent 截断），验证结果见 §12.4 落地记录。
+- **AI 审计遗留**（2026-12-11，能力扩展非缺陷）：P2-3 健康度 TTFT/tokens、P2-4 角色级探测、P2-5 图片 OCR/sqlite-vec/rerank、P2-7 按功能云端授权、P2-8 应用内评测。
+
+### 12.2 版本管理（新规，2026-12-18）
+
+| 段 | 含义 | 触发 | 动作 |
+|---|---|---|---|
+| A | 主版本 | 破坏性/架构变更 | 手动 |
+| B | 功能线 | 里程碑（如多端、手写） | 手动 |
+| C | 发布号 | **云端同步发布** | +1，D 归零，tag `vA.B.C.D` + Release 资产 |
+| D | 本地构建号 | **本地提交** | +1，不打 tag |
+
+- 映射：pubspec `A.B.C+D` → Runner.rc `FLUTTER_VERSION_*` 自动继承；README 徽章同步。
+- 门槛分级：本地提交 = analyze + test（跳过 build/smoke）；云端发布 = 全量 verify + package + MSI + smoke。（已落地：`verify.ps1 -Local`）
+- 自动化：`scripts/bump.ps1 -Local / -Release`（已落地，支持 `-DryRun`；同步 pubspec / app_info / README / Runner.rc，不自动 commit/tag）。
+
+### 12.3 开发队列
+
+1. **像素主题包接入（最先做，2026-12-18 登记）**：用户自研 Flutter 像素主题包接入 MDiary 主题体系。
+   - 目标：设置 → 外观新增像素主题选项，与现有主题/字号/界面字体/编辑器字体设置共存；星图、三级导航等自绘组件配色适配。
+   - 字体：暂用缝合像素字体，后续自造全量像素字体；保留字体回落链，不破坏中文可读性。
+   - 前置：包路径/名称与 API 形态（ThemeData / ThemeExtension / 组件库）待提供；拿到后定接入方案（path/git 依赖 + 主题映射）。
+   - 验收：主题切换不破坏可读性；像素字号档位与等宽对齐；星图等自绘组件无配色冲突。
+2. **§11 多端移植**：公共前置 → Linux → macOS → Android（手机+平板）→ iOS；
+3. **§11.5 手写**：P1（格式+GC+多页+统一渲染）→ P1.5 board → P2 PencilKit → P3 androidx.ink；星图集成与 P2 并行；
+4. **候选未立项**：附件稳定性包（大文件后台 isolate/分段事务、pathFor 异步、缓存 LRU、完整性校验）、全局附件页、窗口内查看器 P1（暂缓）。
+
+已完成：管线对齐四包（2026-12-18，见 §12.4 落地记录）。
+
+### 12.4 管线审计与落地记录（2026-12-18 对齐全选，已落地）
+
+**时间侧（已落地）**
+- verify.ps1 加 `-Local`：本地提交只跑 analyze + test；云端发布维持全量门槛；
+- gen_skill_prompts：SKILL.md 内容未变则跳过 dart run（本次验证已命中跳过）；
+- pub get 去重：verify 向 build.ps1 传 `-SkipPubGet`；
+- check-commits.ps1：每条提交一次 `--all-match` 判五段齐全，不合规才逐段定位（10 条全合规时进程创建 51 → 11）；
+- smoke.ps1：只终止与测试 exe 同路径的 mdiary 进程，不再误杀运行中的实例（本地门槛不跑冒烟，改动待下次发布门槛实跑）。
+
+**Token 侧（已落地）**
+- MCP `get_entry`：正文默认分页 6000 字符，`max_chars=0` 取全文，`offset` 续读；返回 `body_total_chars / body_offset / body_truncated / body_next_offset`，schema 与描述同步；
+- `search_diary` k 上限 50 → 20；
+- agent_loop 工具结果：1500 硬截 → 头 1100 + 尾 400 + 显式「已截断 N 字符」标记；
+- headless `cmd-*.json` 保留最近 50 份，超出顺带清理（被占用跳过）。
+
+**清理**
+- 已删 log 目录 ollama-pull.log / .err（~6MB 死日志）；
+- **审计更正**：fetch-llama-server.ps1 不是遗留——它是内置引擎后端（cpu/vulkan）下载/组装工具，package.ps1 的前置依赖，保留。
+
+**已确认不浪费**：每日摘要按条目调用；web_fetch 有 3000 字符上限；tools/wix 已 gitignore；model_stats 有轮转。
+
+**验证记录（2026-12-18）**
+- `verify.ps1 -Local`：analyze 0 issue（57.1s）+ **631 测试全过**（~48s，含新增 2 个：MCP 分页、agent 结构化截断）；提示词跳过命中；
+- `bump.ps1 -Local / -Release -DryRun` 输出正确；`-Local` 真实写入 → `app_version_test` 通过 → 已还原；
+- `check-commits.ps1 -Count 5`：全部 OK。
+- 审查单：`docs/reviews/2026-12-18-pipeline-optimization.md`。
