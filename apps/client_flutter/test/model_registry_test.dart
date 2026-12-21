@@ -185,7 +185,7 @@ void main() {
           provider: 'openai',
           baseUrl: 'https://api.openai.com/v1',
           model: 'test-model',
-          apiKeyCipher: SecretStore.protect('sk-test'),
+          apiKeyCipher: await SecretStore.protect('sk-test'),
         ),
       );
       final profile = state.cloudProfile;
@@ -204,7 +204,7 @@ void main() {
       state.updateRagSettings(
         state.ragSettings.copyWith(
           cloudEnabled: true,
-          cloudApiKeyCipher: SecretStore.protect('sk-legacy'),
+          cloudApiKeyCipher: await SecretStore.protect('sk-legacy'),
         ),
       );
       // 没有云端模型配置时，即使旧 Key 还在也不回退旧入口（gpt-4o-mini 详答链路已清理）。

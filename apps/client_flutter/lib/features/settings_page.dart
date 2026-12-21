@@ -1579,7 +1579,7 @@ class _ModelsCard extends StatelessWidget {
               child: const Text('取消'),
             ),
             FilledButton(
-              onPressed: () {
+              onPressed: () async {
                 final name = nameController.text.trim();
                 final model = modelController.text.trim();
                 if (name.isEmpty || model.isEmpty) return;
@@ -1595,6 +1595,23 @@ class _ModelsCard extends StatelessWidget {
                   timeoutController.text.trim(),
                 );
                 final numCtx = int.tryParse(numCtxController.text.trim());
+                // Key 写入平台安全存储是异步的：失败必须提示，不能静默丢 Key。
+                String cipher;
+                if (key.isEmpty) {
+                  cipher = existing?.apiKeyCipher ?? '';
+                } else {
+                  try {
+                    cipher = await SecretStore.protect(key);
+                  } on Object catch (error) {
+                    if (dialogContext.mounted) {
+                      ScaffoldMessenger.of(dialogContext).showSnackBar(
+                        SnackBar(content: Text('Key 保存到系统安全存储失败：$error')),
+                      );
+                    }
+                    return;
+                  }
+                }
+                if (!dialogContext.mounted) return;
                 Navigator.of(dialogContext).pop(
                   ModelProfile(
                     id:
@@ -1604,9 +1621,7 @@ class _ModelsCard extends StatelessWidget {
                     provider: provider,
                     baseUrl: base,
                     model: model,
-                    apiKeyCipher: key.isEmpty
-                        ? (existing?.apiKeyCipher ?? '')
-                        : SecretStore.protect(key),
+                    apiKeyCipher: cipher,
                     temperature: temperature ?? existing?.temperature ?? 0.3,
                     maxTokens: maxTokens ?? existing?.maxTokens ?? 0,
                     timeoutMs: timeoutSeconds == null

@@ -37,6 +37,8 @@ class ModelSettingsController extends ChangeNotifier {
       _modelRegistryStore.save(_modelRegistry);
     }
     _rebuildRuntime();
+    // 平台抽象层：存量 dpapi:/b64: 旧密文迁移为 fss:（flutter_secure_storage）。
+    unawaited(_migrateLegacyKeys());
   }
 
   final RagSettingsStore _ragSettingsStore;
@@ -80,11 +82,49 @@ class ModelSettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void upsertModelProfile(ModelProfile profile) =>
-      saveModelRegistry(_modelRegistry.withProfile(profile));
+  void upsertModelProfile(ModelProfile profile) {
+    final old = _modelRegistry.byId(profile.id);
+    if (old != null &&
+        old.apiKeyCipher.isNotEmpty &&
+        old.apiKeyCipher != profile.apiKeyCipher) {
+      // 换了 Key：释放旧密钥，避免孤儿密钥滞留平台安全存储。
+      unawaited(SecretStore.release(old.apiKeyCipher));
+    }
+    saveModelRegistry(_modelRegistry.withProfile(profile));
+  }
 
-  void removeModelProfile(String id) =>
-      saveModelRegistry(_modelRegistry.withoutProfile(id));
+  void removeModelProfile(String id) {
+    final old = _modelRegistry.byId(id);
+    if (old != null && old.apiKeyCipher.isNotEmpty) {
+      unawaited(SecretStore.release(old.apiKeyCipher));
+    }
+    saveModelRegistry(_modelRegistry.withoutProfile(id));
+  }
+
+  /// 把旧格式密文（dpapi:/b64:）迁移为 fss: 引用。
+  /// 解不开的旧密文原样保留（换机/换用户场景），下次启动再试。
+  Future<void> _migrateLegacyKeys() async {
+    var next = _modelRegistry;
+    var changed = false;
+    for (final profile in _modelRegistry.profiles) {
+      final cipher = profile.apiKeyCipher;
+      if (!cipher.startsWith('dpapi:') && !cipher.startsWith('b64:')) continue;
+      final plain = SecretStore.unprotect(cipher);
+      if (plain == null || plain.isEmpty) continue;
+      try {
+        final upgraded = await SecretStore.protect(plain);
+        next = next.withProfile(profile.copyWith(apiKeyCipher: upgraded));
+        changed = true;
+      } on Object {
+        // 平台写入失败：保留旧密文，功能不受影响，下次启动重试。
+      }
+    }
+    if (!changed) return;
+    _modelRegistry = next;
+    _modelRegistryStore.save(next);
+    _rebuildRuntime();
+    notifyListeners();
+  }
 
   void setRoleProfile(ModelRole role, String? profileId) =>
       saveModelRegistry(_modelRegistry.withRole(role, profileId));

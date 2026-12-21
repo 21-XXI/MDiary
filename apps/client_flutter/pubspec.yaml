@@ -1,7 +1,7 @@
 name: mdiary
 description: 跨平台 Markdown 日记程序（v1.0 Windows 桌面）
 publish_to: 'none'
-version: 1.0.0+3
+version: 1.0.0+4
 
 environment:
   sdk: ^3.13.0
@@ -16,7 +16,7 @@ dependencies:
   path: ^1.9.1
   # 附件内容寻址（sha256）
   crypto: ^3.0.8
-  # DPAPI 加密存储 API Key
+  # ffi：旧 dpapi: 密文只读解密（存量迁移）；新写入走 flutter_secure_storage
   ffi: ^2.1.0
   # 文件/目录选择对话框
   file_picker: ^13.3.1
@@ -24,6 +24,7 @@ dependencies:
   flutter_markdown_plus: ^1.0.12
   flutter_math_fork: ^0.7.4
   markdown: ^7.3.1
+  flutter_secure_storage: ^11.2.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

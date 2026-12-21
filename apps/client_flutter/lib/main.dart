@@ -10,6 +10,7 @@ import 'app.dart';
 import 'core/app_logger.dart';
 import 'core/app_paths.dart';
 import 'core/file_drop_channel.dart';
+import 'core/secret_store.dart';
 import 'data/attachment_repository.dart';
 import 'data/attachment_store.dart';
 import 'data/database.dart';
@@ -45,6 +46,12 @@ Future<void> main(List<String> args) async {
     // 数据库放在 `<数据目录>/db/`；老版本在根目录的库先搬进来（幂等）。
     AppPaths.migrateLegacyDatabaseLayout();
     Directory(AppPaths.databaseDirectory).createSync(recursive: true);
+
+    // 平台安全存储（API Key）：先于 AppState 装载，unprotect 同步读缓存。
+    await SecretStore.init();
+    if (!SecretStore.isSecure) {
+      logger.log('Startup', '系统安全存储不可用：本次会话的 API Key 仅存内存，重启需重填');
+    }
     final db = AppDatabase.openDefault();
     final entryRepo = EntryRepository(db);
     final attachmentRepo = AttachmentRepository(db);

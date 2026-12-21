@@ -8,22 +8,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mdiary/core/secret_store.dart';
 import 'package:mdiary/rag/answer.dart';
 import 'package:mdiary/rag/cloud_client.dart';
+import 'package:mdiary/rag/model_registry.dart';
 import 'package:mdiary/rag/rag_settings.dart';
+import 'package:mdiary/state/model_settings.dart';
+import 'package:path/path.dart' as p;
 
 /// 2.0.3：云端开关、API Key 加密、云端问答/摘要客户端。
 void main() {
-  test('API Key 加密：DPAPI 往返，密文不含明文', () {
+  test('API Key 加密：fss 往返，引用串不含明文', () async {
     const plain = 'sk-test-1234567890';
-    final cipher = SecretStore.protect(plain);
+    final cipher = await SecretStore.protect(plain);
     expect(cipher, isNotEmpty);
     expect(cipher.contains(plain), isFalse);
-    expect(cipher, startsWith('dpapi:'));
+    expect(cipher, startsWith('fss:'));
     expect(SecretStore.unprotect(cipher), plain);
+    expect(SecretStore.unprotect('fss:不存在'), isNull);
     expect(SecretStore.unprotect('dpapi:not-base64'), isNull);
     expect(SecretStore.unprotect(''), isNull);
   });
 
-  test('云端开关与字段：默认关闭，Key 加密存储', () {
+  test('云端开关与字段：默认关闭，Key 加密存储', () async {
     const settings = RagSettings();
     expect(settings.cloudEnabled, isFalse);
     expect(settings.hasCloudKey, isFalse);
@@ -32,7 +36,7 @@ void main() {
       cloudEnabled: true,
       cloudModel: 'gpt-4o-mini',
       cloudBaseUrl: 'https://api.openai.com/v1',
-      cloudApiKeyCipher: SecretStore.protect('sk-abc'),
+      cloudApiKeyCipher: await SecretStore.protect('sk-abc'),
     );
     final json = const JsonEncoder.withIndent('  ').convert(enabled.toJson());
     expect(json.contains('sk-abc'), isFalse, reason: '落盘不能是明文');
@@ -41,6 +45,51 @@ void main() {
     );
     expect(reloaded.cloudEnabled, isTrue);
     expect(SecretStore.unprotect(reloaded.cloudApiKeyCipher), 'sk-abc');
+  });
+
+  group('平台抽象层：密钥存储', () {
+    test('旧 b64 密文只读兼容（历史非 Windows 回落）', () {
+      final legacy = 'b64:${base64Url.encode(utf8.encode('sk-old'))}';
+      expect(SecretStore.unprotect(legacy), 'sk-old');
+    });
+
+    test('release 后引用失效，密钥不滞留', () async {
+      final cipher = await SecretStore.protect('sk-temp');
+      expect(SecretStore.unprotect(cipher), 'sk-temp');
+      await SecretStore.release(cipher);
+      expect(SecretStore.unprotect(cipher), isNull);
+    });
+
+    test('控制器启动把旧密文迁移为 fss 并落盘', () async {
+      final dir = Directory.systemTemp.createTempSync('mdiary_secret_mig_');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final legacy = 'b64:${base64Url.encode(utf8.encode('sk-legacy'))}';
+      final ragStore = RagSettingsStore(path: p.join(dir.path, 'settings.json'));
+      ragStore.save(
+        const RagSettings().copyWith(
+          cloudEnabled: true,
+          cloudApiKeyCipher: legacy,
+        ),
+      );
+      final regStore = ModelRegistryStore(path: p.join(dir.path, 'models.json'));
+      final controller = ModelSettingsController(
+        ragSettingsStore: ragStore,
+        modelRegistryStore: regStore,
+      );
+      addTearDown(controller.dispose);
+      // 迁移是构造时发起的异步任务：等事件队列跑完。
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final profile = controller.modelRegistry.byId('cloud-generate');
+      expect(profile, isNotNull);
+      expect(profile!.apiKeyCipher, startsWith('fss:'));
+      expect(SecretStore.unprotect(profile.apiKeyCipher), 'sk-legacy');
+      // 落盘的也是 fss 引用，旧密文不再出现在 models.json。
+      final reloaded = regStore.load().byId('cloud-generate');
+      expect(reloaded!.apiKeyCipher, startsWith('fss:'));
+      expect(regStore.load().toJson().toString().contains('b64:'), isFalse);
+    });
   });
 
   group('云端客户端（本地假服务）', () {
