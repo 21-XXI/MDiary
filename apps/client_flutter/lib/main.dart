@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
@@ -9,7 +10,6 @@ import 'agent/headless.dart';
 import 'app.dart';
 import 'core/app_logger.dart';
 import 'core/app_paths.dart';
-import 'core/file_drop_channel.dart';
 import 'core/secret_store.dart';
 import 'data/attachment_repository.dart';
 import 'data/attachment_store.dart';
@@ -98,7 +98,24 @@ Future<void> main(List<String> args) async {
     if (autoBackup != null) {
       logger.log('Startup', '已自动备份数据库：$autoBackup');
     }
-    runApp(MDiaryApp(state: state));
+    runApp(
+      // 拖拽导入：资源管理器 -> 窗口，文件挂到当前日记上。
+      // desktop_drop 覆盖 Windows/macOS/Linux 三桌面端，移动端无拖拽自然无效。
+      DropTarget(
+        onDragDone: (detail) async {
+          final paths = detail.files
+              .map((file) => file.path)
+              .where((path) => path.isNotEmpty)
+              .toList(growable: false);
+          if (paths.isEmpty) return;
+          final attached = await state.attachDroppedFiles(paths);
+          state.notifyUser(
+            attached == 0 ? '没有可用的文件（超限或被占用）' : '已把 $attached 个文件加到当前日记',
+          );
+        },
+        child: MDiaryApp(state: state),
+      ),
+    );
 
     // v2.0.4：每天第一次启动时后台做「增量索引 + 摘要」；本地模型不可用就跳过。
     unawaited(
@@ -134,15 +151,6 @@ Future<void> main(List<String> args) async {
         }
       }),
     );
-    if (Platform.isWindows) {
-      // 拖拽导入：资源管理器 -> 窗口，文件挂到当前日记上。
-      FileDropChannel.install((paths) async {
-        final attached = await state.attachDroppedFiles(paths);
-        state.notifyUser(
-          attached == 0 ? '没有可用的文件（超限或被占用）' : '已把 $attached 个文件加到当前日记',
-        );
-      });
-    }
   } catch (error, stack) {
     // 启动阶段的异常也要落盘，否则用户只能看到「打不开」
     final fallback = logger ?? AppLogger(resolveLogFile(''));

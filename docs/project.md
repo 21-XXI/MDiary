@@ -434,7 +434,7 @@ RAG 的产物统一放 `<库目录>/rag/`：索引可重建；`reports/` 与 `so
 |---|---|---|
 | core/system_open.dart | ShellExecuteW 通道 | 桌面已有 open/xdg-open 回落，零改动；移动端走系统分享/文档交互 |
 | core/clipboard_image.dart | GDI+ 仅 Windows | macOS/Linux 用 pasteboard 类包补齐；移动端相册选择替代 |
-| core/file_drop_channel.dart | WM_DROPFILES 自写通道 | 换 desktop_drop（覆盖三桌面端，删自写通道）；移动端 receive_sharing_intent 分享接收 |
+| core/file_drop_channel.dart | WM_DROPFILES 自写通道 | 换 desktop_drop（覆盖三桌面端，删自写通道）**（已落地 2026-12-21，Dart/native 通道均已删，见 reviews/2026-12-21-desktop-drop.md）**；移动端 receive_sharing_intent 分享接收 |
 | core/secret_store.dart | DPAPI via ffi，非 Windows 明文回落 | 换 flutter_secure_storage（Keychain/Keystore/libsecret/DPAPI 全覆盖）**（已落地 2026-12-21，旧 dpapi:/b64: 只读兼容 + 启动迁移，见 reviews/2026-12-21-secret-store-fss.md）** |
 | core/app_paths.dart | exe 旁绿色版目录 + 目录迁移 | 桌面沿用（macOS 回退 Application Support、Linux ~/.local/share）；移动端 path_provider 沙箱，多库/换目录简化为沙箱内固定库 + 导入导出 |
 | rag/llama_engine、llama_cuda、updater | llama-server.exe / CUDA / 自更新 | macOS/Linux 用现成 llama-server 构建（macOS 走 Metal）；移动端隐藏，更新走商店 |

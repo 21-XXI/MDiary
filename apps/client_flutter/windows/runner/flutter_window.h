@@ -25,19 +25,11 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
-  // Converts dropped file paths to UTF-8 and forwards them to Dart over the
-  // "mdiary/drop" method channel.
-  void HandleDropFiles(HDROP drop);
-
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
-
-  // Drag-and-drop import (Windows desktop only).
-  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
-      drop_channel_;
 
   // Clipboard image read, encoded as PNG (paste screenshot, Windows only).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>

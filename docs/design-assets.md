@@ -56,7 +56,7 @@
 | B4 | 启动失败页 `MDiary 启动失败` | `lib/main.dart` | |
 | B5 | exe 元数据：`CompanyName com.mdiary`、`FileDescription / InternalName / ProductName MDiary`、`OriginalFilename mdiary.exe`、版权 | `windows/runner/runner.rc` | 资源管理器「属性 → 详细信息」里可见 |
 | B6 | 数据目录与文件名：`MDiaryData/`、`db/mdiary.sqlite`、`mdiary-location.txt`、`libraries.json`、`rag/`、`soul.md`、`mdiary.exe` | `lib/core/app_paths.dart`、`main.cpp`、打包脚本 | **改名会影响兼容**：老用户数据目录/指针文件找不到，需迁移逻辑 |
-| B7 | 环境变量 `MDIARY_HOME`、方法通道 `mdiary/clipboard`、`mdiary/drop`、`mdiary/shell` | 多处 | 内部标识，一般不必改 |
+| B7 | 环境变量 `MDIARY_HOME`、方法通道 `mdiary/clipboard`、`mdiary/shell` | 多处 | 内部标识，一般不必改 |
 | B8 | 界面文案（中文，约 200+ 条，全部硬编码在 `lib/features/*.dart`、`lib/ui/*.dart`） | 见文件 | 没有 i18n/arb；改文案是纯文本替换 |
 
 ## 6. 发布物料

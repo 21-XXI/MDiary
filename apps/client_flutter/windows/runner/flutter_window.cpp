@@ -219,14 +219,6 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
 
-  // Drag-and-drop import: accept files dropped from Explorer and forward the
-  // paths to Dart over "mdiary/drop".
-  drop_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(), "mdiary/drop",
-          &flutter::StandardMethodCodec::GetInstance());
-  DragAcceptFiles(GetHandle(), TRUE);
-
   // Paste screenshot: hand Dart the clipboard image as PNG bytes.
   clipboard_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -299,8 +291,6 @@ bool FlutterWindow::OnCreate() {
 
 void FlutterWindow::OnDestroy() {
   SaveWindowBounds(GetHandle());
-  DragAcceptFiles(GetHandle(), FALSE);
-  drop_channel_.reset();
   clipboard_channel_.reset();
   shell_channel_.reset();
   if (flutter_controller_) {
@@ -308,26 +298,6 @@ void FlutterWindow::OnDestroy() {
   }
 
   Win32Window::OnDestroy();
-}
-
-void FlutterWindow::HandleDropFiles(HDROP drop) {
-  const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-  flutter::EncodableList paths;
-  for (UINT index = 0; index < count; ++index) {
-    const UINT length = DragQueryFileW(drop, index, nullptr, 0);
-    std::wstring buffer(length + 1, L'\0');
-    DragQueryFileW(drop, index, buffer.data(), length + 1);
-    buffer.resize(length);
-    const std::string utf8 = Utf8FromUtf16(buffer.c_str());
-    if (!utf8.empty()) {
-      paths.emplace_back(utf8);
-    }
-  }
-  DragFinish(drop);
-  if (drop_channel_ != nullptr && !paths.empty()) {
-    drop_channel_->InvokeMethod(
-        "files", std::make_unique<flutter::EncodableValue>(paths));
-  }
 }
 
 LRESULT
@@ -358,11 +328,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     const double scale = dpi == 0 ? 1.0 : dpi / 96.0;
     info->ptMinTrackSize.x = static_cast<LONG>(720 * scale);
     info->ptMinTrackSize.y = static_cast<LONG>(520 * scale);
-    return 0;
-  }
-
-  if (message == WM_DROPFILES) {
-    HandleDropFiles(reinterpret_cast<HDROP>(wparam));
     return 0;
   }
 

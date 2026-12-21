@@ -31,9 +31,8 @@ apps/client_flutter/
                               mdiary-location.txt 记住用户改过的位置；多库 libraries.json）
       app_logger.dart         错误日志（logs/error.log，>1MB 轮转）
       clipboard_image.dart    剪贴板截图（Windows runner GDI+ 编码 PNG）
-      file_drop_channel.dart  接收 runner 转发的拖拽文件路径（mdiary/drop）
       system_open.dart        系统默认程序打开（Windows ShellExecuteW 通道，回落 rundll32/open/xdg-open）
-      secret_store.dart       DPAPI 加密 API Key（ffi）
+      secret_store.dart       API Key 存平台安全存储（flutter_secure_storage；旧 dpapi:/b64: 只读兼容）
       emoji.dart              表情短代码表（~90 内置 + 自定义，存 app_meta）
       theme.dart / formatters.dart / ids.dart
     data/                     仓储层（UI 不写 SQL，所有写操作走这里）
@@ -98,10 +97,9 @@ AppPaths.init() → loadLibrary()（读回上次选中的库）
 → 仓储 + AttachmentStore（backfillFromFiles：v1 磁盘附件回填进库，幂等）
 → AppState(...) → bootstrap()
 → autoBackupIfDue()（每天首启 VACUUM INTO，保留 7 份，失败不挡启动）
-→ runApp(MDiaryApp)
+→ runApp(DropTarget(MDiaryApp))：desktop_drop 拖拽附件挂到当前日记（三桌面端）
 → 延迟 5 秒后台：DailySemanticJob（增量索引+摘要）→ ReportJob.runIfDue（补日报）
   → SoulJob.runIfDue（到期更新 soul.md）；模型不可用则跳过，不影响日记功能
-→ Windows：FileDropChannel.install（拖拽附件挂到当前日记）
 ```
 
 任何一步抛错 → 错误落盘 + `_StartupFailureApp` 兜底窗口（告知数据目录、日志位置、
@@ -319,7 +317,7 @@ Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检
 
 | 能力 | 实现 | 通道/文件 |
 |---|---|---|
-| 拖拽导入 | `DragAcceptFiles` + `WM_DROPFILES`，路径转 UTF-8 | `mdiary/drop` |
+| 拖拽导入 | desktop_drop 包（OLE IDropTarget，三桌面端；原 WM_DROPFILES 自写通道已删） | Dart 侧 `DropTarget` 包裹根组件 |
 | 剪贴板截图 | CF_DIB → GDI+ 编码 PNG | 方法通道（Ctrl+Shift+V / 工具栏） |
 | 系统打开 | `ShellExecuteW`（不经 cmd 解析，`&`/`%`/空格安全） | `mdiary/shell`，回落 rundll32 |
 | 窗口几何 | `GetWindowPlacement` 退出写盘 / 启动 `SetWindowPos` 恢复 | exe 旁 `mdiary-window.txt`（缺省 1280×820） |
