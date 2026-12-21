@@ -9,6 +9,7 @@ analyzer:
     - "**/*.g.dart"
     - windows/**
     - web/**
+    - linux/**
 
 linter:
   rules:
