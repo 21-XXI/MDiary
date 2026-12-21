@@ -87,7 +87,10 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
   「设置里更改数据目录」也能记住新目录。
 - 已知未上：内置 llama 引擎（二进制名已按平台区分，Linux 找 `llama-server`，但没有 Linux
   版 `llama-server` 的获取/组装脚本；且 AppImage 下 `exeDirectory` 指向只读 mount，
-  模型与引擎目录需改到可写位置）、libsecret 真实往返实测、Linux 字体回落列表（等宽链里仍是 Windows 字体名）。
+  模型与引擎目录需改到可写位置）、libsecret 真实往返实测。
+- 字体：回落链与设置页候选按平台区分（`AppTheme.uiFontFallback / monoFontFallback /
+  uiFontOptions / editorFontOptions / defaultEditorFont`）；Linux 默认编辑器字体为
+  `Noto Sans Mono CJK SC`（`noto-fonts-cjk`），设置页只列 Linux 本有的思源黑体/宋体/等宽。
 
 RAG 见 [`rag.md`](rag.md)：首页 ✦ 入口，三页签「问答 / 日报 / 档案」；
 本地 AI 由内置引擎提供（默认 `qwen3-8b` + `bge-m3`，首次使用自动下载，见

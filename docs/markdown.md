@@ -82,8 +82,8 @@ graph TD
 |---|---|
 | 主题 | 跟随系统 / 浅色 / 深色（存 `meta` 表 `theme_mode`） |
 | 编辑器字号 | 12–28（`editor_font_size`） |
-| 界面字体 | 默认 / 微软雅黑 UI / 微软雅黑 / Segoe UI / 宋体 / 思源黑体（`ui_font`） |
-| 编辑器字体 | Cascadia Mono / Consolas / Courier New / 微软雅黑（`editor_font`） |
+| 界面字体 | 默认 / 微软雅黑 UI / 微软雅黑 / Segoe UI / 宋体 / 思源黑体（`ui_font`）；Linux 为 思源黑体/思源宋体/思源黑体等宽，macOS 为 苹方/冬青黑体/宋体-简 |
+| 编辑器字体 | Cascadia Mono / Consolas / Courier New / 微软雅黑（`editor_font`）；Linux 默认 思源黑体等宽（Noto Sans Mono CJK SC），macOS 默认 Menlo |
 
 字体只用系统已安装的，不增加安装包体积；换了机器没装所选字体会自动回落到默认字体链。
 

@@ -522,7 +522,7 @@ v3.1：
 | 阶段 | 内容 | 估算 |
 |---|---|---|
 | 公共前置 | 平台抽象层收口（§11.2） | ~1 周 |
-| Linux | AppImage 打包、libsecret、字体路径 | ~1 周 **（脚手架+首次构建+AppImage 已过 2026-12-21；剩余 libsecret 实测、字体回落、引擎）** |
+| Linux | AppImage 打包、libsecret、字体路径 | ~1 周 **（脚手架+构建+AppImage+位置记忆+字体回落已过 2026-12-21；剩余 libsecret 实测、引擎）** |
 | macOS | 移植 + 签名公证（开发者账号 $99/年、沙箱 entitlements） | 1–2 周 |
 | Android | 手机+平板：响应式三档、触摸交互、SAF 导出、分享接收、触屏首发四项（§11.4） | 3–4 周 + 平板断点 ~1 周 |
 | iOS | 复用 Android 成果 + 审核风险 | 2–3 周 |
@@ -574,7 +574,7 @@ v3.1：
    - 验收：主题切换不破坏可读性；像素字号档位与等宽对齐；星图等自绘组件无配色冲突。
 2. **§11 多端移植**：公共前置 → Linux → macOS → Android（手机+平板）→ iOS；
    - 公共前置（§11.2）**已落地 2026-12-21**：secret_store → flutter_secure_storage（旧密文启动迁移）、desktop_drop 替换自写拖拽、clipboard_image 补 macOS/Linux（pasteboard）、app_paths 核查无需改动；
-   - **Linux 站已起步 2026-12-21**：Arch WSL 3.50.3 环境，`linux/` runner 脚手架已入库，首个 `flutter build linux --release` 通过（32MB bundle），WSLg 实测可运行；Linux 跑 260 个平台中立测试全过（57 个测试文件 `@TestOn('windows')` 不在 Linux 跑，属设计）。`scripts/package_linux.sh` 已能出 **AppImage（12.6 MB）** 并在 WSLg 下试跑通过，数据目录自动回落 `~/.local/share/MDiary`；位置记忆文件在 macOS/Linux 改放 `<应用数据目录>/MDiary/`（AppImage 下「更改数据目录」可用）。**待办**：Linux 版 llama-server 获取/组装 + AppImage 下引擎/模型目录改可写位置（现 `LlamaEngine.root` 走 `exeDirectory` 指向只读 mount）、libsecret/gnome-keyring 实测、Linux 字体回落列表；
+   - **Linux 站已起步 2026-12-21**：Arch WSL 3.50.3 环境，`linux/` runner 脚手架已入库，首个 `flutter build linux --release` 通过（32MB bundle），WSLg 实测可运行；Linux 跑 260 个平台中立测试全过（57 个测试文件 `@TestOn('windows')` 不在 Linux 跑，属设计）。`scripts/package_linux.sh` 已能出 **AppImage（12.6 MB）** 并在 WSLg 下试跑通过，数据目录自动回落 `~/.local/share/MDiary`；位置记忆文件在 macOS/Linux 改放 `<应用数据目录>/MDiary/`（AppImage 下「更改数据目录」可用）；字体回落链与设置页候选按平台区分（Linux 默认编辑器字体 `Noto Sans Mono CJK SC`）。**待办**：Linux 版 llama-server 获取/组装 + AppImage 下引擎/模型目录改可写位置（现 `LlamaEngine.root` 走 `exeDirectory` 指向只读 mount）、libsecret/gnome-keyring 实测；
 3. **§11.5 手写**：P1（格式+GC+多页+统一渲染）→ P1.5 board → P2 PencilKit → P3 androidx.ink；星图集成与 P2 并行；
 4. **候选未立项**：附件稳定性包（大文件后台 isolate/分段事务、pathFor 异步、缓存 LRU、完整性校验）、全局附件页、窗口内查看器 P1（暂缓）。
 

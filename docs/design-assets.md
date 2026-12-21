@@ -42,8 +42,8 @@
 
 | 用途 | 当前 | 说明 |
 |---|---|---|
-| 界面 | 系统字体回落链：`Microsoft YaHei UI` → `Microsoft YaHei` → `Segoe UI` → `Noto Sans CJK SC` | 没有打包字体 |
-| 编辑器 | `Cascadia Mono` → `Consolas` → `Microsoft YaHei UI` → `Menlo` | 等宽显示 Markdown |
+| 界面 | 系统字体回落链：`Microsoft YaHei UI` → `Microsoft YaHei` → `Segoe UI` → `PingFang SC` → `Hiragino Sans GB` → `Noto Sans CJK SC` → `Noto Sans SC` | 没有打包字体 |
+| 编辑器 | `Cascadia Mono` → `Consolas` → `Microsoft YaHei UI` → `Menlo` → `Noto Sans Mono CJK SC` → `Noto Sans CJK SC`（macOS/Linux 默认分别用 Menlo / Noto Sans Mono CJK SC） | 等宽显示 Markdown |
 | 预览正文 | `Cascadia Mono` + `Consolas`/`Microsoft YaHei` | `lib/ui/markdown_view.dart` |
 
 ## 5. 品牌 / 标识文字（硬编码）

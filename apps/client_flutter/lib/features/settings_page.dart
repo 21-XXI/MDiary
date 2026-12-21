@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../core/app_info.dart';
 import '../core/formatters.dart';
+import '../core/theme.dart';
 import '../data/data_root_migration.dart';
 import '../core/secret_store.dart';
 import '../rag/model_registry.dart';
@@ -102,7 +103,10 @@ class SettingsPage extends StatelessWidget {
                             border: OutlineInputBorder(),
                           ),
                           items: <DropdownMenuItem<String>>[
-                            for (final entry in _uiFonts.entries)
+                            for (final entry in AppTheme.uiFontOptions(
+                              linux: Platform.isLinux,
+                              macos: Platform.isMacOS,
+                            ).entries)
                               DropdownMenuItem<String>(
                                 value: entry.key,
                                 child: Text(entry.value),
@@ -123,16 +127,25 @@ class SettingsPage extends StatelessWidget {
                         child: DropdownButtonFormField<String>(
                           key: ValueKey('editor-font-${state.editorFont}'),
                           initialValue:
-                              _editorFonts.containsKey(state.editorFont)
+                              AppTheme.editorFontOptions(
+                                linux: Platform.isLinux,
+                                macos: Platform.isMacOS,
+                              ).containsKey(state.editorFont)
                               ? state.editorFont
-                              : _editorFonts.keys.first,
+                              : AppTheme.editorFontOptions(
+                                  linux: Platform.isLinux,
+                                  macos: Platform.isMacOS,
+                                ).keys.first,
                           isDense: true,
                           decoration: const InputDecoration(
                             isDense: true,
                             border: OutlineInputBorder(),
                           ),
                           items: <DropdownMenuItem<String>>[
-                            for (final entry in _editorFonts.entries)
+                            for (final entry in AppTheme.editorFontOptions(
+                              linux: Platform.isLinux,
+                              macos: Platform.isMacOS,
+                            ).entries)
                               DropdownMenuItem<String>(
                                 value: entry.key,
                                 child: Text(entry.value),
@@ -1182,22 +1195,6 @@ class _RagModelsCardState extends State<_RagModelsCard> {
     );
   }
 }
-
-const Map<String, String> _uiFonts = <String, String>{
-  '': '默认（系统回落）',
-  'Microsoft YaHei UI': '微软雅黑 UI',
-  'Microsoft YaHei': '微软雅黑',
-  'Segoe UI': 'Segoe UI',
-  'SimSun': '宋体',
-  'Noto Sans CJK SC': '思源黑体',
-};
-
-const Map<String, String> _editorFonts = <String, String>{
-  'Cascadia Mono': 'Cascadia Mono',
-  'Consolas': 'Consolas',
-  'Courier New': 'Courier New',
-  'Microsoft YaHei UI': '微软雅黑（非等宽）',
-};
 
 /// 统一模型管理：模型配置 + 角色映射。
 class _ModelsCard extends StatelessWidget {
