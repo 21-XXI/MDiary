@@ -196,25 +196,8 @@ void main() {
     final result = await io.exportZip(out.path, fileName: '兼容性.zip');
 
     final dest = Directory(p.join(temp.path, 'unzipped'));
-    ProcessResult unzip;
-    try {
-      unzip = await Process.run('powershell', <String>[
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "Expand-Archive -LiteralPath '${result.archivePath}' "
-            "-DestinationPath '${dest.path}' -Force",
-      ]);
-    } on ProcessException {
-      markTestSkipped('本机没有 powershell，跳过真实解压校验');
-      return;
-    }
-    expect(unzip.exitCode, 0, reason: '${unzip.stderr}');
-    final extracted = dest
-        .listSync(recursive: true)
-        .whereType<File>()
-        .map((file) => p.relative(file.path, from: dest.path))
-        .toList();
+    final extracted = await _expandArchive(result.archivePath!, dest);
+    if (extracted == null) return; // 本机没有 powershell，已标记跳过
     expect(
       extracted.any((path) => path.endsWith('2026-05-06-兼容性检查.md')),
       isTrue,
@@ -263,25 +246,8 @@ void main() {
     expect(utf8.decode(md.value), contains('第一篇的内容足够长'));
 
     final dest = Directory(p.join(temp.path, 'unzipped64'));
-    ProcessResult unzip;
-    try {
-      unzip = await Process.run('powershell', <String>[
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "Expand-Archive -LiteralPath '${result.archivePath}' "
-            "-DestinationPath '${dest.path}' -Force",
-      ]);
-    } on ProcessException {
-      markTestSkipped('本机没有 powershell，跳过真实解压校验');
-      return;
-    }
-    expect(unzip.exitCode, 0, reason: '${unzip.stderr}');
-    final extracted = dest
-        .listSync(recursive: true)
-        .whereType<File>()
-        .map((file) => p.relative(file.path, from: dest.path))
-        .toList();
+    final extracted = await _expandArchive(result.archivePath!, dest);
+    if (extracted == null) return; // 本机没有 powershell，已标记跳过
     expect(
       extracted.any((path) => path.endsWith('2026-06-02-第二篇.md')),
       isTrue,
@@ -313,6 +279,63 @@ void main() {
     expect(entries.count(deleted: true), 1);
     expect(kept.deletedAt, isNull);
   }, skip: skip);
+}
+
+/// 用 Windows 自带 Expand-Archive 真实解压，返回解压出的文件相对路径。
+/// 本机没有 powershell 时标记跳过并返回 null。
+///
+/// 2026-12-21 定位：从 pwsh 7 经 cmd（flutter.bat）启动时，5.1 会继承被
+/// pwsh 7 前置的 PSModulePath，优先加载 pwsh 7 版 Microsoft.PowerShell.Archive，
+/// 其 ExtractToDirectory 三参重载在 .NET Framework 不存在 → 非终止错误、
+/// 退出码仍为 0 但一个文件都解不出。这里显式传系统默认 PSModulePath，
+/// 保证用的就是「Windows 自带」模块；另留重试与 stdout/stderr 诊断兜底。
+Future<List<String>?> _expandArchive(String archivePath, Directory dest) async {
+  final windir = Platform.environment['windir'] ?? r'C:\Windows';
+  final programFiles =
+      Platform.environment['ProgramFiles'] ?? r'C:\Program Files';
+  final systemModulePath =
+      '$programFiles\\WindowsPowerShell\\Modules;'
+      '$windir\\system32\\WindowsPowerShell\\v1.0\\Modules';
+  ProcessResult? last;
+  var files = <String>[];
+  for (var attempt = 1; attempt <= 3; attempt++) {
+    try {
+      last = await Process.run(
+        'powershell',
+        <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "Expand-Archive -LiteralPath '$archivePath' "
+              "-DestinationPath '${dest.path}' -Force",
+        ],
+        environment: <String, String>{'PSModulePath': systemModulePath},
+      );
+    } on ProcessException {
+      markTestSkipped('本机没有 powershell，跳过真实解压校验');
+      return null;
+    }
+    files = dest.existsSync()
+        ? dest
+            .listSync(recursive: true)
+            .whereType<File>()
+            .map((file) => p.relative(file.path, from: dest.path))
+            .toList()
+        : <String>[];
+    if (last.exitCode == 0 && files.isNotEmpty) return files;
+    printOnFailure(
+      'Expand-Archive 第 $attempt 次：exit=${last.exitCode} '
+      'files=${files.length}\nstdout: ${last.stdout}\nstderr: ${last.stderr}',
+    );
+    await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
+  }
+  if (last!.exitCode != 0) {
+    fail('Expand-Archive 退出码 ${last.exitCode}：${last.stderr}');
+  }
+  fail(
+    'Expand-Archive 返回 0 但解压为空（已重试 3 次）。\n'
+    'stdout: ${last.stdout}\nstderr: ${last.stderr}',
+  );
 }
 
 /// 极简 ZIP 解析：顺序读本地文件头，只为在测试里核对内容（支持读 ZIP64 extra）。
