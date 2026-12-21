@@ -264,4 +264,25 @@ void main() {
       throwsA(isA<DataRootUnavailable>()),
     );
   });
+
+  test('位置记忆目录（Windows）：跟程序目录，测试宿主为 null', () {
+    expect(
+      AppPaths.locationDirectory(
+        env: const <String, String>{},
+        platformKey: 'windows',
+        resolvedExecutable: r'C:\Apps\MDiary\mdiary.exe',
+      ),
+      r'C:\Apps\MDiary',
+    );
+    expect(
+      AppPaths.locationDirectory(
+        env: const <String, String>{},
+        platformKey: 'windows',
+        resolvedExecutable:
+            r'C:\src\flutter\bin\cache\artifacts\engine\flutter_tester.exe',
+      ),
+      isNull,
+      reason: '测试宿主没有稳定的程序目录，写不了位置记忆',
+    );
+  });
 }

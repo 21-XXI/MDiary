@@ -51,16 +51,23 @@ class DataRootUnavailable implements Exception {
 
 /// `mdiary-location.txt` 的读写：记住用户选过的数据目录。
 ///
-/// 默认放在可执行文件旁边（绿色版跟着 exe 走，搬走整个目录即可）。
+/// 存放位置见 [AppPaths.locationDirectory]：Windows 放程序目录旁（绿色版跟着 exe 走，
+/// 搬走整个目录即可）；macOS/Linux 放用户可写的应用数据目录（AppImage 的程序目录是
+/// 只读 mount，写不进去）。
 /// [directoryPath] 为 null 表示当前环境没有稳定的程序目录（flutter_tester / dart run）。
 class DataLocationStore {
   const DataLocationStore(this.directoryPath);
 
   final String? directoryPath;
 
-  /// 生产环境：exe 同目录。
-  factory DataLocationStore.portable() =>
-      DataLocationStore(AppPaths.exeDirectory);
+  /// 生产环境：按平台选位置（见 [AppPaths.locationDirectory]）。
+  factory DataLocationStore.portable() => DataLocationStore(
+    AppPaths.locationDirectory(
+      env: Platform.environment,
+      platformKey: AppPaths._platformKey(),
+      resolvedExecutable: Platform.resolvedExecutable,
+    ),
+  );
 
   String? get filePath => directoryPath == null
       ? null
@@ -98,8 +105,9 @@ class DataLocationStore {
 /// 解析顺序：
 /// 1. `MDIARY_HOME` 环境变量（显式指定，只有它一个候选，写不了就报错）；
 /// 2. `mdiary-location.txt` 里记住的目录（设置页改过路径）；
-/// 3. `mdiary.exe` 同目录的 `MDiaryData`（默认，绿色版）；
-/// 4. `%APPDATA%\MDiary`（exe 在 Program Files 等不可写位置时的兼容路径）；
+/// 3. 程序目录旁的 `MDiaryData`（默认，Windows 绿色版；AppImage 等只读 mount 下探针失败跳过）；
+/// 4. 用户应用数据目录下的 `MDiary`（Windows `%APPDATA%\MDiary`、macOS
+///    `~/Library/Application Support/MDiary`、Linux `$XDG_DATA_HOME/MDiary`）；
 /// 5. 系统临时目录。
 ///
 /// 每个候选都真写一次探针文件才认定可用：`create` 对已存在的只读目录不会报错，
@@ -146,6 +154,22 @@ class AppPaths {
   /// 可执行文件所在目录；flutter_tester / dart 宿主下为 null。
   static String? get exeDirectory =>
       _exeDirectoryOf(Platform.resolvedExecutable);
+
+  /// `mdiary-location.txt` 该放在哪。
+  ///
+  /// - Windows：程序目录旁（绿色版；flutter_tester 等测试宿主下为 null）；
+  /// - macOS / Linux：用户可写的应用数据目录 `<platformBase>/MDiary`
+  ///   （macOS `~/Library/Application Support/MDiary`，Linux `$XDG_DATA_HOME/MDiary`
+  ///   或 `~/.local/share/MDiary`）。AppImage 的程序目录是只读 mount，
+  ///   存在那里会导致「更改数据目录」写记忆文件失败。
+  static String? locationDirectory({
+    required Map<String, String> env,
+    required String platformKey,
+    required String? resolvedExecutable,
+  }) {
+    if (platformKey == 'windows') return _exeDirectoryOf(resolvedExecutable);
+    return p.join(_platformBase(env, platformKey), dataDirName);
+  }
 
   static Future<void> init() async {
     if (_initialized) return;

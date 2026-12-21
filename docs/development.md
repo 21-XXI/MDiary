@@ -82,8 +82,9 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
   与 `.../type2-runtime/releases/download/continuous/runtime-x86_64`。
 - 数据目录：AppImage 内 `/tmp/.mount_*` 只读，`AppPaths` 自动落到
   `$XDG_DATA_HOME/MDiary`（默认 `~/.local/share/MDiary`），日志首行会写明回落原因；
-  也可用 `MDIARY_HOME` 显式指定。注意「设置里改数据目录」依赖程序目录写位置记忆文件，
-  AppImage 下该目录只读，属已知遗留。
+  也可用 `MDIARY_HOME` 显式指定。位置记忆文件在 macOS/Linux 放
+  `<应用数据目录>/MDiary/mdiary-location.txt`（Windows 仍是 exe 旁），所以 AppImage 下
+  「设置里更改数据目录」也能记住新目录。
 - 已知未上：内置 llama 引擎（二进制名已按平台区分，Linux 找 `llama-server`，但没有 Linux
   版 `llama-server` 的获取/组装脚本；且 AppImage 下 `exeDirectory` 指向只读 mount，
   模型与引擎目录需改到可写位置）、libsecret 真实往返实测、Linux 字体回落列表（等宽链里仍是 Windows 字体名）。
@@ -101,7 +102,7 @@ RAG 见 [`rag.md`](rag.md)：首页 ✦ 入口，三页签「问答 / 日报 / �
 | 库列表 | `<exe 目录>\MDiaryData\libraries.json`（当前库 + 最近用过的库） |
 | 附件缓存 | `<exe 目录>\MDiaryData\attachments\<sha256前两位>\<sha256>.<ext>`（字节在库里，删了会自动重建） |
 | 错误日志 | `<exe 目录>\MDiaryData\logs\error.log`（发生异常时才创建，超过 1 MB 轮转为 `error.log.old`） |
-| 位置记忆 | `<exe 目录>\mdiary-location.txt`（设置页改过数据目录后才出现） |
+| 位置记忆 | Windows：`<exe 目录>\mdiary-location.txt`；macOS/Linux：`<应用数据目录>/MDiary/mdiary-location.txt`（如 `~/.local/share/MDiary/`，AppImage 程序目录只读，改放这里） |
 | 环境变量覆盖 | `MDIARY_HOME`（实际数据目录为 `%MDIARY_HOME%\MDiary`，测试/CI 用） |
 
 **默认就地存放（绿色版）**：首次启动在 `mdiary.exe` 同目录建 `MDiaryData\`，数据库、附件、日志都在里面；
