@@ -62,6 +62,32 @@ powershell -ExecutionPolicy Bypass -File scripts\make-msi.ps1   # 自签名 MSI�
 - 版本号唯一来源：`pubspec.yaml` 的 `version`，同步 `lib/core/app_info.dart`
   （`app_version_test.dart` 守着一致性）；Runner.rc 经 CMake 宏自动取四段版本。
 
+### Linux（AppImage，2026-12-21 起）
+
+在 WSL Arch（Flutter 3.50.3）或任意带 Flutter 的 Linux 中，从仓库根执行：
+
+```bash
+bash scripts/package_linux.sh                 # flutter build linux --release + 组装 AppDir + AppImage
+bash scripts/package_linux.sh --skip-build    # 复用已有 build/linux/x64/release/bundle
+bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X11，退出码 124 即存活正常）
+```
+
+- 产物：`dist/MDiary-<版本>-linux-x64.AppImage`（约 13 MB），校验和追加到 `dist/SHA256SUMS.txt`。
+- AppDir 布局：bundle 整份放 `usr/mdiary/`（二进制按自身目录找 `lib/` 与 `data/`），
+  `AppRun` 转调它；`.desktop` + `app_icon.png`（从 `app_icon.ico` 抽出的 256×256 帧，
+  存 `linux/runner/resources/app_icon.png`）。构建同样带 `--no-tree-shake-icons`。
+- 工具前置：`appimagetool-x86_64.AppImage` 与 `runtime-x86_64` 放到 `~/tools/`
+  （或 `$APPIMAGETOOL` / `$APPIMAGE_RUNTIME`）。GitHub 直连慢时经 gh-proxy 镜像拉：
+  `https://gh-proxy.com/https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage`
+  与 `.../type2-runtime/releases/download/continuous/runtime-x86_64`。
+- 数据目录：AppImage 内 `/tmp/.mount_*` 只读，`AppPaths` 自动落到
+  `$XDG_DATA_HOME/MDiary`（默认 `~/.local/share/MDiary`），日志首行会写明回落原因；
+  也可用 `MDIARY_HOME` 显式指定。注意「设置里改数据目录」依赖程序目录写位置记忆文件，
+  AppImage 下该目录只读，属已知遗留。
+- 已知未上：内置 llama 引擎（二进制名已按平台区分，Linux 找 `llama-server`，但没有 Linux
+  版 `llama-server` 的获取/组装脚本；且 AppImage 下 `exeDirectory` 指向只读 mount，
+  模型与引擎目录需改到可写位置）、libsecret 真实往返实测、Linux 字体回落列表（等宽链里仍是 Windows 字体名）。
+
 RAG 见 [`rag.md`](rag.md)：首页 ✦ 入口，三页签「问答 / 日报 / 档案」；
 本地 AI 由内置引擎提供（默认 `qwen3-8b` + `bge-m3`，首次使用自动下载，见
 [`builtin-engine.md`](builtin-engine.md)），也支持 OpenAI 兼容云端。
