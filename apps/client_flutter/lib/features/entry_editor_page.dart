@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/formatters.dart';
+import '../core/platform_keys.dart';
 import '../core/theme.dart';
 import '../data/models.dart';
 import '../data/note_links.dart';
@@ -602,7 +603,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   KeyEventResult _handlePageKeys(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final keyboard = HardwareKeyboard.instance;
-    if (!keyboard.isControlPressed) return KeyEventResult.ignored;
+    if (!isPrimaryModifierPressed(keyboard)) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final wantsUndo =
         key == LogicalKeyboardKey.keyZ && !keyboard.isShiftPressed;
@@ -659,7 +660,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   ) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final keyboard = HardwareKeyboard.instance;
-    if (!keyboard.isControlPressed) return KeyEventResult.ignored;
+    if (!isPrimaryModifierPressed(keyboard)) return KeyEventResult.ignored;
     final key = event.logicalKey;
     final undo = key == LogicalKeyboardKey.keyZ && !keyboard.isShiftPressed;
     final redo =
@@ -1357,8 +1358,9 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                         if (event is! KeyDownEvent) {
                           return KeyEventResult.ignored;
                         }
-                        final control =
-                            HardwareKeyboard.instance.isControlPressed;
+                        final control = isPrimaryModifierPressed(
+                          HardwareKeyboard.instance,
+                        );
                         final shift = HardwareKeyboard.instance.isShiftPressed;
                         if (control &&
                             shift &&

@@ -8,13 +8,15 @@ import '../core/app_paths.dart';
 import 'llama_cuda.dart';
 import 'llama_models.dart';
 
-/// 内置推理后端：按硬件自动挑，启动失败逐级降级（CUDA → Vulkan → CPU）。
-enum LlamaBackend { cuda, vulkan, cpu }
+/// 内置推理后端：按硬件自动挑，启动失败逐级降级
+/// （Windows：CUDA → Vulkan → CPU；macOS：Metal → CPU；Linux：Vulkan → CPU）。
+enum LlamaBackend { cuda, vulkan, metal, cpu }
 
 extension LlamaBackendInfo on LlamaBackend {
   String get label => switch (this) {
     LlamaBackend.cuda => 'CUDA（NVIDIA GPU）',
     LlamaBackend.vulkan => 'Vulkan（通用 GPU）',
+    LlamaBackend.metal => 'Metal（Apple GPU）',
     LlamaBackend.cpu => 'CPU',
   };
 
@@ -23,33 +25,57 @@ extension LlamaBackendInfo on LlamaBackend {
   bool get usesGpu => this != LlamaBackend.cpu;
 }
 
-/// 按本机硬件给出后端优先级：有 NVIDIA 驱动先 CUDA，有 Vulkan 运行库再 Vulkan，
-/// CPU 永远兜底。只看运行库是否存在，不真跑推理——真正的可用性由启动降级链验证。
-List<LlamaBackend> detectLlamaBackends() {
+/// 按平台与硬件探测定出后端优先级（CPU 永远兜底；平台中立，便于单测）。
+///
+/// - Windows：有 NVIDIA 驱动（nvcuda.dll）→ CUDA，有 Vulkan 运行库（vulkan-1.dll）→ Vulkan；
+/// - macOS：llama.cpp 的 macOS 预编译版自带 Metal，走 Metal offload
+///   （没有独立的 CUDA/Vulkan 后端目录）；
+/// - Linux 等：有 `libvulkan.so.1` → Vulkan。
+List<LlamaBackend> llamaBackendOrder({
+  required String platformKey,
+  bool hasCuda = false,
+  bool hasVulkan = false,
+}) {
   final order = <LlamaBackend>[];
+  if (platformKey == 'windows') {
+    if (hasCuda) order.add(LlamaBackend.cuda);
+    if (hasVulkan) order.add(LlamaBackend.vulkan);
+  } else if (platformKey == 'macos') {
+    order.add(LlamaBackend.metal);
+  } else if (hasVulkan) {
+    order.add(LlamaBackend.vulkan);
+  }
+  order.add(LlamaBackend.cpu);
+  return order;
+}
+
+/// 按本机硬件给出后端优先级（见 [llamaBackendOrder]）。只看运行库是否存在，
+/// 不真跑推理——真正的可用性由启动降级链验证。
+List<LlamaBackend> detectLlamaBackends() {
+  var hasCuda = false;
+  var hasVulkan = false;
   if (Platform.isWindows) {
     final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final system32 = p.join(sysRoot, 'System32');
-    if (File(p.join(system32, 'nvcuda.dll')).existsSync()) {
-      order.add(LlamaBackend.cuda);
-    }
-    if (File(p.join(system32, 'vulkan-1.dll')).existsSync()) {
-      order.add(LlamaBackend.vulkan);
-    }
-  } else {
+    hasCuda = File(p.join(system32, 'nvcuda.dll')).existsSync();
+    hasVulkan = File(p.join(system32, 'vulkan-1.dll')).existsSync();
+  } else if (!Platform.isMacOS) {
     for (final dir in const <String>[
       '/usr/lib/x86_64-linux-gnu',
       '/usr/lib64',
       '/usr/lib',
     ]) {
       if (File(p.join(dir, 'libvulkan.so.1')).existsSync()) {
-        order.add(LlamaBackend.vulkan);
+        hasVulkan = true;
         break;
       }
     }
   }
-  order.add(LlamaBackend.cpu);
-  return order;
+  return llamaBackendOrder(
+    platformKey: _hostPlatformKey(),
+    hasCuda: hasCuda,
+    hasVulkan: hasVulkan,
+  );
 }
 
 /// 内置引擎不可用（缺二进制 / 缺模型 / 全部后端启动失败）。
@@ -199,9 +225,11 @@ LlamaPaths resolveLlamaPaths({
 ///   models/qwen3-8b-q4_k_m.gguf
 /// ```
 /// Linux 用 `bin/<backend>/llama-server`（`scripts/fetch-llama-server.sh` 下载，可随
-/// AppImage 打包，只读 mount 里也能执行）；模型固定落可写数据目录
-/// `~/.local/share/MDiary/llama/models/`。开发/测试可用环境变量 `MDIARY_LLAMA_HOME`
-/// 或构造参数 [root] 指到别处。
+/// AppImage 打包，只读 mount 里也能执行）；macOS 用 `bin/metal/llama-server`
+/// （`scripts/fetch-llama-server-macos.sh`，apple-arm64 预编译版自带 Metal）；
+/// 模型固定落可写数据目录：Linux `~/.local/share/MDiary/llama/models/`、
+/// macOS `~/Library/Application Support/MDiary/llama/models/`。开发/测试可用环境变量
+/// `MDIARY_LLAMA_HOME` 或构造参数 [root] 指到别处。
 ///
 /// 每个模型一个实例（对话与向量分开进程、各占一个空闲端口），懒启动：
 /// 第一次调用才拉起，进程退出后下次调用自动重启。应用退出时 [stopAll]。

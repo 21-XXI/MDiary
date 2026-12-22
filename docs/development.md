@@ -103,6 +103,40 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
   uiFontOptions / editorFontOptions / defaultEditorFont`）；Linux 默认编辑器字体为
   `Noto Sans Mono CJK SC`（`noto-fonts-cjk`），设置页只列 Linux 本有的思源黑体/宋体/等宽。
 
+### macOS（2026-12-22 起：脚手架 + 代码/单测，构建与实机待 Mac）
+
+需在带 Xcode 的 Mac 上构建（当前开发机为 Windows + Arch WSL，尚无 Mac 构建机）：
+
+```bash
+flutter pub get
+flutter run -d macos                  # 调试
+flutter build macos --release         # 产物 build/macos/Build/Products/Release/MDiary.app
+bash scripts/fetch-llama-server-macos.sh --dest "$HOME/Library/Application Support/MDiary/llama"
+```
+
+- 脚手架：`macos/` 由 `flutter create --platforms=macos` 模板而来，已定制：产品名 `MDiary`、
+  Bundle ID `com.mdiary.mdiary`、部署目标 macOS 12.0、窗口默认 1280×820 / 最小 720×520 并居中
+  （`Runner/MainFlutterWindow.swift`）、`Info.plist` 加 `CFBundleDisplayName` / `NSHighResolutionCapable`。
+- 沙盒关闭：`Runner/DebugProfile.entitlements` 与 `Runner/Release.entitlements` 均 `app-sandbox=false`，
+  只留 `network.client`（Debug 另留 `network.server` / `allow-jit` 给 Flutter 调试）。原因：绿色版要访问
+  用户任选的数据目录、执行用户放的 `llama-server` 子进程、读写 `~/Library/Application Support`；
+  开沙盒要逐项弹窗授权，和现有「设置里换数据目录 / 自管 llama 二进制」模型冲突。上架 Mac App Store
+  需要改回沙盒；独立分发 dmg 则要 Apple Developer ID 签名 + 公证（待定）。
+- 数据目录：`AppPaths` 在 macOS 回退 `~/Library/Application Support/MDiary`（含 `logs/`、
+  `llama/models/`、位置记忆 `mdiary-location.txt`）；`MDIARY_HOME` 覆盖照旧。
+- 快捷键主修饰键：`lib/core/platform_keys.dart` 的 `isPrimaryModifierPressed()` ——
+  Windows/Linux 认 Ctrl，macOS 认 ⌘（Command）并兼容 Ctrl；已替换 5 处原 `isControlPressed` 判断：
+  编辑器撤销/重做（`entry_editor_page.dart` 3 处）、全局快捷键新建 `N` / 保存 `S` / 专注 `Shift+F`
+  （`home_page.dart`）、块源码编辑器的提交（`block_source_editor.dart`，原 Ctrl+Enter，macOS 为 ⌘+Enter）。
+- 字体：`AppTheme` 在 macOS 候选为 苹方 / 冬青黑体 / 宋体-简，编辑器默认 `Menlo`（回落链仅单测覆盖）。
+- 内置 llama 引擎：`scripts/fetch-llama-server-macos.sh` 下载 llama.cpp 的 `macos-arm64` 预编译包
+  （如 b13590，17.1 MB → 解压约 35 MB），只留 `llama-server` + `*.dylib` + LICENSE 放 `bin/metal/`；
+  `detectLlamaBackends()` 在 macOS 走 `llamaBackendOrder(platformKey: 'macos')` = `[metal, cpu]`，
+  ensure 时 `--n-gpu-layers 999`，起不来降级 CPU。llama.cpp 目前**只发 arm64**（Apple Silicon）；
+  Intel Mac 需自行编译 x64 `llama-server` 放 `bin/cpu/`。
+- 尚未验证（需 Mac 真机）：`xcodebuild` 编译 / 签名 / 公证、窗口尺寸与菜单、Keychain（flutter_secure_storage）、
+  pasteboard 贴图、desktop_drop 拖拽、Metal 实测与降级、位置记忆文件；窗口位置记忆未实现（桌面仍用同一套）。
+
 ### Linux API Key 存储（libsecret / gnome-keyring）
 
 - 真 Linux 桌面：GNOME/KDE 登录后 gnome-keyring 已解锁并持有 D-Bus 名

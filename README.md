@@ -5,7 +5,7 @@
 **本地优先的 Markdown 日记 · 个人知识库 · 内置本地 AI**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#下载与安装)
-[![Version](https://img.shields.io/badge/version-1.0.0.12-green)](https://github.com/21-XXI/MDiary/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0.13-green)](https://github.com/21-XXI/MDiary/releases)
 [![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)](https://flutter.dev)
 
 日记以 **Markdown 明文**保存，本地 SQLite 为唯一真源，附件按内容哈希去重。
@@ -68,7 +68,7 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 
 ## 下载与安装
 
-前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.12）：
+前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.13）：
 
 | 包 | 适合 | 说明 |
 |---|---|---|
@@ -101,6 +101,8 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 | `Ctrl+Shift+F` | 专注模式 |
 | `Ctrl+Shift+V` | 粘贴截图为附件 |
 
+macOS 上主修饰键为 `⌘`（Command，同时兼容 Ctrl），如 `⌘+N` / `⌘+S` / `⌘+Z` / `⌘+Enter`。
+
 ## 数据与隐私
 
 - 默认数据目录：`<程序目录>\MDiaryData\`（数据库、附件缓存、日志）；设置里可迁到任意目录
@@ -128,6 +130,13 @@ Linux（WSL Arch 或任意带 Flutter 的 Linux；出 AppImage）：
 bash scripts/fetch-llama-server.sh       # 可选：下载 Linux 版 llama-server（默认 dist/llama-linux，打包时随 AppImage 带内置引擎）
 bash scripts/package_linux.sh            # 构建 + 出 dist/MDiary-<版本>-linux-x64.AppImage
 bash scripts/package_linux.sh --smoke    # 出包后顺手试跑 10 秒
+```
+
+macOS（需在带 Xcode 的 Mac 上，2026-12-22 起有脚手架，构建/签名待 Mac 实机验证）：
+
+```bash
+bash scripts/fetch-llama-server-macos.sh --dest "$HOME/Library/Application Support/MDiary/llama"  # 可选：macOS arm64 版 llama-server（Metal）
+cd apps/client_flutter && flutter build macos --release                                             # 产物 build/macos/Build/Products/Release/MDiary.app
 ```
 
 开发细节（目录结构、数据位置、提交规范、构建脚本原理）见

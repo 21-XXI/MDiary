@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 关闭 App Sandbox：数据目录可换到用户任意文件夹、需拉起随包的 llama-server、
+	     模型下载到 ~/Library/Application Support/MDiary/llama；沙箱会拦住这些。 -->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+	<!-- 云端 AI / 模型按需下载 -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

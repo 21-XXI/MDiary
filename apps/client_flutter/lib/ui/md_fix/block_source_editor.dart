@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/platform_keys.dart';
+
 /// 渲染层里可插入的块模板：只写 Markdown，不引入额外格式。
 class BlockToken {
   const BlockToken(this.label, this.source);
@@ -144,7 +146,7 @@ class _BlockSourceEditorState extends State<BlockSourceEditor> {
       return KeyEventResult.handled;
     }
     if (event.logicalKey == LogicalKeyboardKey.enter &&
-        HardwareKeyboard.instance.isControlPressed) {
+        isPrimaryModifierPressed(HardwareKeyboard.instance)) {
       _finish();
       return KeyEventResult.handled;
     }

@@ -209,6 +209,89 @@ void main() {
       }
     });
 
+    test('llamaBackendOrder：Windows 按 DLL 探测、macOS 走 Metal、Linux 有 Vulkan 才加', () {
+      expect(
+        llamaBackendOrder(
+          platformKey: 'windows',
+          hasCuda: true,
+          hasVulkan: true,
+        ),
+        <LlamaBackend>[LlamaBackend.cuda, LlamaBackend.vulkan, LlamaBackend.cpu],
+      );
+      expect(
+        llamaBackendOrder(platformKey: 'windows'),
+        <LlamaBackend>[LlamaBackend.cpu],
+      );
+      // macOS 不看 Vulkan 探测结果，固定 Metal → CPU
+      expect(
+        llamaBackendOrder(platformKey: 'macos', hasVulkan: true),
+        <LlamaBackend>[LlamaBackend.metal, LlamaBackend.cpu],
+      );
+      expect(
+        llamaBackendOrder(platformKey: 'linux'),
+        <LlamaBackend>[LlamaBackend.cpu],
+      );
+      expect(
+        llamaBackendOrder(platformKey: 'linux', hasVulkan: true),
+        <LlamaBackend>[LlamaBackend.vulkan, LlamaBackend.cpu],
+      );
+    });
+
+    test('macOS：Metal 后端找 bin/metal/llama-server 并全量 offload；起不来降级 CPU', () async {
+      Directory(p.join(temp.path, 'models')).createSync();
+      File(p.join(temp.path, 'models', 'm.gguf')).writeAsStringSync('x');
+      final metal = placeBinary(temp.path, 'metal', 'llama-server');
+      placeBinary(temp.path, 'cpu', 'llama-server');
+      final servers = <HttpServer>[];
+      final called = <String>[];
+      final argsSeen = <String, List<String>>{};
+      final engine = LlamaEngine(
+        root: temp.path,
+        platformKey: 'macos',
+        hardwareProbe: () => llamaBackendOrder(platformKey: 'macos'),
+        readyTimeout: const Duration(seconds: 10),
+        spawner: (path, args, wd) async {
+          final backend = p.basename(p.dirname(path));
+          called.add(backend);
+          argsSeen[backend] = args;
+          if (backend == 'metal') {
+            // 模拟 Metal 初始化失败（进程立刻退出）
+            return _FakeProcess(exitImmediately: true);
+          }
+          final port = int.parse(args[args.indexOf('--port') + 1]);
+          final server = await HttpServer.bind(
+            InternetAddress.loopbackIPv4,
+            port,
+          );
+          servers.add(server);
+          server.listen((request) async {
+            request.response.statusCode =
+                request.uri.path == '/health' ? 200 : 404;
+            await request.response.close();
+          });
+          return _FakeProcess();
+        },
+      );
+      try {
+        expect(engine.binaryRoots, <String>[temp.path]);
+        expect(engine.findBinary(LlamaBackend.metal), metal.path);
+        expect(engine.availableBackends(), <LlamaBackend>[
+          LlamaBackend.metal,
+          LlamaBackend.cpu,
+        ]);
+        final handle = await engine.ensure('m');
+        expect(called, <String>['metal', 'cpu']);
+        expect(handle.backend, LlamaBackend.cpu);
+        final metalArgs = argsSeen['metal']!;
+        expect(metalArgs[metalArgs.indexOf('--n-gpu-layers') + 1], '999');
+        await engine.stopAll();
+      } finally {
+        for (final server in servers) {
+          await server.close(force: true);
+        }
+      }
+    });
+
     test('stopAll：kill 后残余输出不再写入已关闭日志，不产生未捕获异常', () async {
       Directory(p.join(temp.path, 'models')).createSync();
       File(p.join(temp.path, 'models', 'm.gguf')).writeAsStringSync('x');
@@ -251,6 +334,13 @@ void main() {
 
 /// 可控的假 llama-server 进程。
 class _FakeProcess implements Process {
+  _FakeProcess({bool exitImmediately = false}) {
+    if (exitImmediately) {
+      _stderr.add(utf8.encode('metal device init failed'));
+      _exit.complete(1);
+    }
+  }
+
   final Completer<int> _exit = Completer<int>();
   final StreamController<List<int>> _stdout = StreamController<List<int>>();
   final StreamController<List<int>> _stderr = StreamController<List<int>>();

@@ -51,6 +51,24 @@ AppImage 内（只读 mount 可执行）             可写数据目录（~/.loc
   - 降级实测：把 vulkan 的 `llama-server` 换成立刻退出 1 的假程序（模拟 Vulkan 起不来）→ 引擎记
     「vulkan 启动失败：进程提前退出…」后自动切 **CPU**（0.9 s 就绪），补全仍 200。
 
+### macOS（2026-12-22 起：脚手架 + 单测，实机待 Mac）
+
+```
+~/Library/Application Support/MDiary/llama/     # 数据根（整目录也可放 .app 的 Contents/MacOS/llama 随包）
+  bin/metal/llama-server                         # llama.cpp macos-arm64 预编译版（Metal 内置）
+  bin/cpu/llama-server                           # 可选兜底（Intel 需自行编译）
+  models/qwen3-8b.gguf                           # 首次使用自动下载
+```
+
+- 二进制来源：`bash scripts/fetch-llama-server-macos.sh`（默认输出仓库 `dist/llama-macos`，约 35 MB；
+  `--dest "$HOME/Library/Application Support/MDiary/llama"` 可直接“安装”）。llama.cpp 只发
+  `macos-arm64` 资产（Apple Silicon），Metal 编在 `llama-server` 内、随包 `*.dylib` 一起放；脚本按 BSD
+  find 兼容写法只保留 `llama-server`/`*.dylib`/LICENSE（已在 Arch 上实测下载与解压布局，二进制未在 Mac 上跑过）。
+- 后端：`llamaBackendOrder(platformKey: 'macos')` → `[metal, cpu]`（macOS 不再探测 `libvulkan.so.1`）；
+  `LlamaBackend.metal` 标签 `Metal（Apple GPU）`、`usesGpu=true`，ensure 时 `--n-gpu-layers 999` 全量 offload，
+  起不来降级 CPU。单测 `test/llama_paths_test.dart` 覆盖 macOS 目录查找、全量 offload 与失败降级；
+  真机 Metal 初始化待 Mac 验证。
+
 ## 模型按需下载（lib/rag/llama_models.dart）
 
 - 目录：`qwen3-8b` → Qwen/Qwen3-8B-GGUF 的 Q4_K_M；`bge-m3` → gpustack/bge-m3-GGUF 的 FP16。

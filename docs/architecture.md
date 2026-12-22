@@ -338,7 +338,7 @@ Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检
 - Git 规范：Conventional Commits；提交前 `git diff --staged` 自审，正文按 `.gitmessage`
   五段（改动/原因/风险/验证/回滚）；功能/发布提交配 `docs/reviews/YYYYMMDD-<topic>.md`
   （纯文档提交可省略）；`scripts/check-commits.ps1` 核验（走 `git log --grep`，避开 PS 5.1 GBK 解码问题）。
-- 其它脚本：`smoke.ps1`（冒烟）、`fetch-llama-server.ps1`（Windows 内置引擎后端下载/组装）、`fetch-llama-server.sh`（Linux 版，默认出 `dist/llama-linux`）、`package.ps1`（出包）、`package_linux.sh`（Linux AppImage 出包，自动随包 `dist/llama-linux`）、`install-skill.ps1`（装 skill）。
+- 其它脚本：`smoke.ps1`（冒烟）、`fetch-llama-server.ps1`（Windows 内置引擎后端下载/组装）、`fetch-llama-server.sh`（Linux 版，默认出 `dist/llama-linux`）、`fetch-llama-server-macos.sh`（macOS arm64 版，默认出 `dist/llama-macos`）、`package.ps1`（出包）、`package_linux.sh`（Linux AppImage 出包，自动随包 `dist/llama-linux`）、`install-skill.ps1`（装 skill）。
 
 ## 9. 依赖清单（pubspec.yaml，v2.8.2）
 

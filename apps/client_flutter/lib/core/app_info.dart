@@ -8,7 +8,7 @@
 const String appVersion = '1.0.0';
 
 /// `version: x.y.z+n` 里的 `n`（构建号）。
-const int appBuildNumber = 12;
+const int appBuildNumber = 13;
 
 /// 界面上显示的短版本号。
 const String appVersionLabel = 'v$appVersion';

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../core/app_info.dart';
 import '../core/formatters.dart';
+import '../core/platform_keys.dart';
 import '../data/models.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
@@ -252,7 +253,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     final keyboard = HardwareKeyboard.instance;
     final key = event.logicalKey;
-    if (keyboard.isControlPressed) {
+    if (isPrimaryModifierPressed(keyboard)) {
       if (key == LogicalKeyboardKey.keyN) {
         _newEntry(AppScope.of(context));
         return KeyEventResult.handled;
