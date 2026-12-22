@@ -323,7 +323,7 @@ Key 只存 DPAPI 密文、界面不回显。`HashingEmbedder` 仅供离线自检
 | 窗口几何 | `GetWindowPlacement` 退出写盘 / 启动 `SetWindowPos` 恢复 | exe 旁 `mdiary-window.txt`（缺省 1280×820） |
 | 最小窗口 | `WM_GETMINMAXINFO` 720×520 | runner |
 | 单实例 | 命名 Mutex，双开时激活既有窗口 | runner |
-| API Key 加密 | DPAPI（ffi 调用） | `core/secret_store.dart` |
+| API Key 加密 | flutter_secure_storage（Windows DPAPI / macOS Keychain / Linux libsecret）；旧 `dpapi:`/`b64:` 只读兼容 | `core/secret_store.dart`（Linux 启动前用 gdbus 预检 `org.freedesktop.secrets` 属主，没有就降级为内存后端，避免 D-Bus 激活未解锁 keyring 卡死） |
 
 这些是 v3.0 移植的平台耦合点：每个平台需要各自实现（已列入已知遗留）。
 

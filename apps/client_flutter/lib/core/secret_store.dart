@@ -31,29 +31,82 @@ class SecretStore {
 
   static const int _entropySeed = 0x4d444941; // "MDIA"（旧密文兼容）
 
+  /// 平台安全存储调用的超时上限（测试可调短）。
+  ///
+  /// Linux 下 keyring 锁着 / 桌面环境没自动解锁时，libsecret 的 D-Bus 调用会一直阻塞
+  /// （D-Bus 自动拉起 `gnome-keyring-daemon --start --foreground` 后卡在解锁提示上，
+  /// WSL/无交互会话里没有人能应答）。所以读写都要限时：`init` 超时按设计降级为内存后端，
+  /// 写入超时向调用方报错，不能把启动或设置页卡死。
+  static Duration storageTimeout = const Duration(seconds: 3);
+
   static final Map<String, String> _cache = <String, String>{};
   static FlutterSecureStorage? _storage;
   static bool _secureReady = false;
 
   /// 启动时调用：把平台安全存储里的全部密钥载入内存缓存。
   ///
-  /// 失败不挡启动：退化为纯内存后端（Key 仅本次会话有效，重启需重填），
-  /// [isSecure] 为 false。不做任何明文落盘回落。
-  /// 测试环境不调用本方法即为纯内存后端，protect/unprotect 照常往返。
-  static Future<void> init() async {
+  /// 失败或超时（[storageTimeout]）不挡启动：退化为纯内存后端（Key 仅本次会话有效，
+  /// 重启需重填），[isSecure] 为 false。不做任何明文落盘回落。
+  /// 测试可注入 [storage] 替换平台实现；不调用本方法即为纯内存后端，protect/unprotect 照常往返。
+  ///
+  /// Linux 先做一次 [linuxProbe] 预检（默认查 D-Bus 上 `org.freedesktop.secrets` 的属主）：
+  /// keyring 没起来时直接降级。原因：D-Bus 会自动拉起 `gnome-keyring-daemon --start`
+  /// 等解锁，libsecret 的同步调用会把平台线程和整个 Dart 事件循环一起卡死，
+  /// 调用之后连 `Future.timeout` 都不会触发（2026-12-22 Arch WSL 实测）。
+  static Future<void> init({
+    FlutterSecureStorage? storage,
+    Duration? timeout,
+    Future<bool> Function()? linuxProbe,
+    bool? isLinux,
+  }) async {
     try {
-      const storage = FlutterSecureStorage();
-      final all = await storage.readAll();
+      final limit = timeout ?? storageTimeout;
+      if (isLinux ?? Platform.isLinux) {
+        final ready = await (linuxProbe ?? _linuxSecretServiceReady)()
+            .timeout(limit, onTimeout: () => false);
+        if (!ready) {
+          _storage = null;
+          _secureReady = false;
+          return;
+        }
+      }
+      final s = storage ?? const FlutterSecureStorage();
+      final all = await s.readAll().timeout(limit);
       for (final entry in all.entries) {
         if (entry.key.startsWith(_keyNamespace)) {
           _cache[entry.key.substring(_keyNamespace.length)] = entry.value;
         }
       }
-      _storage = storage;
+      _storage = s;
       _secureReady = true;
     } on Object {
       _storage = null;
       _secureReady = false;
+    }
+  }
+
+  /// Linux 预检：D-Bus 会话总线上有没有 `org.freedesktop.secrets` 的属主。
+  ///
+  /// 只查总线名，**不会触发 D-Bus 激活**。真桌面（GNOME/KDE）登录后 keyring 已持有该名字；
+  /// WSL/无桌面会话里没手动起 keyring 时没有属主，此时若直接调 libsecret，
+  /// D-Bus 会拉起等解锁的 gnome-keyring 并卡死整个进程。
+  /// 需要 `gdbus`（glib2，GTK 桌面应用系统必有）；拿不到结果一律按不可用处理。
+  static Future<bool> _linuxSecretServiceReady() async {
+    try {
+      final result = await Process.run('gdbus', <String>[
+        'call',
+        '--session',
+        '--dest',
+        'org.freedesktop.DBus',
+        '--object-path',
+        '/org/freedesktop/DBus',
+        '--method',
+        'org.freedesktop.DBus.GetNameOwner',
+        'org.freedesktop.secrets',
+      ], stdoutEncoding: utf8, stderrEncoding: utf8).timeout(const Duration(seconds: 2));
+      return result.exitCode == 0;
+    } on Object {
+      return false;
     }
   }
 
@@ -67,7 +120,9 @@ class SecretStore {
     final id = newId();
     final storage = _storage;
     if (storage != null) {
-      await storage.write(key: '$_keyNamespace$id', value: plain);
+      await storage
+          .write(key: '$_keyNamespace$id', value: plain)
+          .timeout(storageTimeout);
     }
     _cache[id] = plain;
     return '$_fssPrefix$id';
@@ -104,10 +159,12 @@ class SecretStore {
     if (!stored.startsWith(_fssPrefix)) return;
     final id = stored.substring(_fssPrefix.length);
     _cache.remove(id);
+    final storage = _storage;
+    if (storage == null) return;
     try {
-      await _storage?.delete(key: '$_keyNamespace$id');
+      await storage.delete(key: '$_keyNamespace$id').timeout(storageTimeout);
     } on Object {
-      // 平台删除失败只影响存储卫生，不影响功能。
+      // 平台删除失败/超时只影响存储卫生，不影响功能。
     }
   }
 

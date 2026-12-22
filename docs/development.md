@@ -87,10 +87,36 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
   「设置里更改数据目录」也能记住新目录。
 - 已知未上：内置 llama 引擎（二进制名已按平台区分，Linux 找 `llama-server`，但没有 Linux
   版 `llama-server` 的获取/组装脚本；且 AppImage 下 `exeDirectory` 指向只读 mount，
-  模型与引擎目录需改到可写位置）、libsecret 真实往返实测。
+  模型与引擎目录需改到可写位置）。
 - 字体：回落链与设置页候选按平台区分（`AppTheme.uiFontFallback / monoFontFallback /
   uiFontOptions / editorFontOptions / defaultEditorFont`）；Linux 默认编辑器字体为
   `Noto Sans Mono CJK SC`（`noto-fonts-cjk`），设置页只列 Linux 本有的思源黑体/宋体/等宽。
+
+### Linux API Key 存储（libsecret / gnome-keyring）
+
+- 真 Linux 桌面：GNOME/KDE 登录后 gnome-keyring 已解锁并持有 D-Bus 名
+  `org.freedesktop.secrets`，`flutter_secure_storage` 直接用（本仓库 AppImage 实测于 Arch WSL，见下）。
+- WSL / 无桌面登录管理器：gnome-keyring 不会自启，先手动起一次（密码是 dev 用户密码，
+  首次会创建 `~/.local/share/keyrings/login.keyring`）：
+  ```bash
+  echo -n "arch123" | gnome-keyring-daemon --daemonize --unlock --components=secrets
+  busctl --user status org.freedesktop.secrets   # 确认属主（应显示 PID）
+  ```
+  没起 keyring 时 App 不会卡死：`SecretStore.init()` 先用 `gdbus` 查总线名属主（不触发激活），
+  没有属主直接降级为内存后端（`isSecure=false`，本次会话 Key 有效、重启需重填），日志记
+  「系统安全存储不可用」。**不要**让 D-Bus 自己激活 gnome-keyring：`--start` 拉起的 daemon
+  会卡在解锁提示上，libsecret 的同步调用会连 Dart 事件循环一起冻住；遇到残留的
+  `gnome-keyring-daemon --start --foreground` 先 `pkill -f gnome-keyring-daemon` 再按上面起。
+- 集成测试（`integration_test/`，跑真 Linux 桌面进程，需 `-d linux` 与 WSLg/X11）：
+  ```bash
+  # keyring 已解锁：第一次写入、第二次（新进程）读回并释放
+  rm -f /tmp/mdiary_secret_test_ref.txt
+  flutter test integration_test/secret_store_linux_test.dart -d linux   # 跑两次
+  # keyring 已停：预检降级、不卡死、不残留激活的 daemon
+  flutter test integration_test/secret_store_linux_degrade_test.dart -d linux
+  ```
+  两次运行的写法见测试文件头注释（第一次 protect 把 `fss:` 引用写临时文件，第二次只靠
+  `SecretStore.init()` 从 keyring 读回）。
 
 RAG 见 [`rag.md`](rag.md)：首页 ✦ 入口，三页签「问答 / 日报 / 档案」；
 本地 AI 由内置引擎提供（默认 `qwen3-8b` + `bge-m3`，首次使用自动下载，见

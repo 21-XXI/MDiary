@@ -1,7 +1,7 @@
 name: mdiary
 description: 跨平台 Markdown 日记程序（v1.0 Windows 桌面）
 publish_to: 'none'
-version: 1.0.0+10
+version: 1.0.0+11
 
 environment:
   sdk: ^3.13.0
@@ -29,6 +29,9 @@ dependencies:
   pasteboard: ^0.6.2
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  # Linux 真机 libsecret 往返 / 降级验证（integration_test/，需 -d linux）
+  integration_test:
     sdk: flutter
   flutter_lints: ^6.0.0
 
