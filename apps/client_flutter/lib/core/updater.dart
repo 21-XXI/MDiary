@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import 'app_info.dart';
@@ -10,6 +11,14 @@ import 'app_info.dart';
 /// 发布仓库（GitHub Releases）：发版时把 `MDiary-<版本>-windows-x64.zip` 传到 Releases，
 /// 应用启动和设置页「检查更新」就能看到新版本。
 const String kUpdateRepo = '21-XXI/MDiary';
+
+/// 当前平台是否支持应用内「下载 zip → 覆盖重启」自更新。
+///
+/// 只支持 Windows 绿色版（解压覆盖脚本走 PowerShell，资产是 `*-windows-x64.zip`）；
+/// macOS / Linux 目前没有对应发布资产，启动静默检查和设置页「检查更新」都不显示，
+/// 免得把 Windows 包当成更新弹给用户。判断走 [defaultTargetPlatform]，单测可切平台验证。
+bool supportsInPlaceUpdate({TargetPlatform? platform}) =>
+    (platform ?? defaultTargetPlatform) == TargetPlatform.windows;
 
 /// 检查 / 下载 / 安装更新时的可读错误。
 class UpdateException implements Exception {

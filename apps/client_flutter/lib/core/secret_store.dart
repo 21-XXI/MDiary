@@ -8,6 +8,18 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'ids.dart';
 
+/// 本机密钥存储的展示名称（设置页文案按平台区分，不再写死「Windows DPAPI」）。
+String secretStorageLabel(String platformKey) {
+  switch (platformKey) {
+    case 'macos':
+      return 'macOS 钥匙串（Keychain）';
+    case 'linux':
+      return '系统密钥环（libsecret）';
+    default:
+      return 'Windows DPAPI';
+  }
+}
+
 /// 本机密钥存储（平台抽象层 §11.2）。
 ///
 /// 新写入一律走 flutter_secure_storage：Windows DPAPI / macOS·iOS Keychain /

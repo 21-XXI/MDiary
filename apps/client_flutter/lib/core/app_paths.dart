@@ -426,6 +426,18 @@ class AppPaths {
     return p.dirname(resolvedExecutable);
   }
 
+  /// 当前平台的默认应用数据目录（Windows `%APPDATA%\MDiary`、macOS
+  /// `~/Library/Application Support/MDiary`、Linux `$XDG_DATA_HOME/MDiary`）。
+  ///
+  /// 只拼路径、不探测不创建：给启动失败诊断页等兜底文案用（[init] 抛错时 [root]
+  /// 还没赋值，也能显示出正确的平台路径，不再写死 Windows 的反斜杠路径）。
+  static String platformDataDir({Map<String, String>? env, String? platformKey}) {
+    return p.join(
+      _platformBase(env ?? Platform.environment, platformKey ?? _platformKey()),
+      dataDirName,
+    );
+  }
+
   static String _platformBase(Map<String, String> env, String platformKey) {
     switch (platformKey) {
       case 'windows':

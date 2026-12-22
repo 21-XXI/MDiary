@@ -170,6 +170,21 @@ void main() {
       expect(engine.findBinary(LlamaBackend.vulkan), isNull);
     });
 
+    test('macOS 平台键缺二进制提示 fetch-llama-server-macos.sh 与 metal/cpu', () {
+      final engine = LlamaEngine(
+        root: temp.path,
+        platformKey: 'macos',
+        hardwareProbe: () => llamaBackendOrder(platformKey: 'macos'),
+      );
+      final missing = engine.preflight('m');
+      expect(missing, isNotNull);
+      expect(missing, contains('fetch-llama-server-macos.sh'));
+      expect(missing, contains('metal/cpu'));
+      final bin = placeBinary(temp.path, 'metal', 'llama-server');
+      expect(engine.availableBackends(), <LlamaBackend>[LlamaBackend.metal]);
+      expect(engine.findBinary(LlamaBackend.metal), bin.path);
+    });
+
     test('Linux：ensure 以 bin/cpu/llama-server 拉起进程（工作目录为其所在目录）', () async {
       Directory(p.join(temp.path, 'models')).createSync();
       File(p.join(temp.path, 'models', 'm.gguf')).writeAsStringSync('x');

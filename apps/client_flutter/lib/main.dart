@@ -245,8 +245,8 @@ class _StartupFailureApp extends StatelessWidget {
   Widget build(BuildContext context) {
     final exeDir = AppPaths.exeDirectory;
     final dataPath = exeDir != null
-        ? '$exeDir\\${AppPaths.portableDirName}'
-        : '${Platform.environment['APPDATA'] ?? ''}\\${AppPaths.dataDirName}';
+        ? p.join(exeDir, AppPaths.portableDirName)
+        : AppPaths.platformDataDir();
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

@@ -20,6 +20,21 @@ bool isPrimaryModifierPressed(
       (_isMac(platform) && keyboard.isMetaPressed);
 }
 
+/// 当前宿主平台键：`'windows' | 'macos' | 'linux'`（与 AppPaths / LlamaEngine 的约定一致）。
+///
+/// 走 [defaultTargetPlatform]，单测可用 `debugDefaultTargetPlatformOverride` 切平台；
+/// 其它移动端平台暂时归入 `'linux'`，等 §11 Android/iOS 移植时再细分。
+String hostPlatformKey({TargetPlatform? platform}) {
+  switch (platform ?? defaultTargetPlatform) {
+    case TargetPlatform.windows:
+      return 'windows';
+    case TargetPlatform.macOS:
+      return 'macos';
+    default:
+      return 'linux';
+  }
+}
+
 /// 界面文案里的主修饰键标签：macOS 为 `⌘`，其余平台为 `Ctrl`。
 String primaryModifierLabel({TargetPlatform? platform}) =>
     _isMac(platform) ? '⌘' : 'Ctrl';

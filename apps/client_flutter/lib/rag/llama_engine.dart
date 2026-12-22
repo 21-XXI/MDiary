@@ -416,12 +416,19 @@ class LlamaEngine {
   /// 目录内的模型（qwen3-8b / bge-m3）缺文件不算错——首次使用按需下载。
   String? preflight(String model) {
     if (availableBackends().isEmpty) {
-      final script = _platformKey == 'windows'
-          ? 'scripts/fetch-llama-server.ps1'
-          : 'scripts/fetch-llama-server.sh';
+      final script = switch (_platformKey) {
+        'windows' => 'scripts/fetch-llama-server.ps1',
+        'macos' => 'scripts/fetch-llama-server-macos.sh',
+        _ => 'scripts/fetch-llama-server.sh',
+      };
+      final backends = switch (_platformKey) {
+        'windows' => 'cuda/vulkan/cpu',
+        'macos' => 'metal/cpu',
+        _ => 'vulkan/cpu',
+      };
       final dirs = binaryRoots.map((r) => p.join(r, 'bin')).join(' 或 ');
       return '没有找到 llama-server 可执行文件（期望 $dirs '
-          '下有 cuda/vulkan/cpu 任一后端）。先运行 $script';
+          '下有 $backends 任一后端）。先运行 $script';
     }
     if (resolveModelFile(model) == null && llamaModelSpecFor(model) == null) {
       return '缺少模型文件 $model：请把 GGUF 放到 $modelsDir';

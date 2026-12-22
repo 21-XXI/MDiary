@@ -9,6 +9,7 @@ import '../core/platform_keys.dart';
 import '../core/theme.dart';
 import '../data/data_root_migration.dart';
 import '../core/secret_store.dart';
+import '../core/updater.dart';
 import '../rag/llama_engine.dart';
 import '../rag/model_registry.dart';
 import '../rag/model_runtime.dart';
@@ -482,7 +483,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
                 const Divider(height: 1),
-                const _CheckUpdateTile(),
+                if (supportsInPlaceUpdate()) const _CheckUpdateTile(),
               ],
             ),
           ),
@@ -1101,10 +1102,10 @@ class _RagModelsCardState extends State<_RagModelsCard> {
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('开启云端模型？'),
-          content: const Text(
+          content: Text(
             '开启后，问答的问题与命中的日记片段、摘要/日报/soul 的输入，'
             '会发送到「模型」里配置的云端服务。\n\n'
-            '· Key 只存本机，用 Windows DPAPI 加密；\n'
+            '· Key 只存本机，用 ${secretStorageLabel(hostPlatformKey())} 加密；\n'
             '· 向量索引仍在本地，不上传；\n'
             '· 随时可以关掉这个开关。',
           ),
@@ -1367,7 +1368,7 @@ class _ModelsCard extends StatelessWidget {
           const SizedBox(height: 8),
         ],
         Text(
-          '云端 Key 用 Windows DPAPI 加密；向量角色只支持内置引擎。',
+          '云端 Key 用 ${secretStorageLabel(hostPlatformKey())} 加密；向量角色只支持内置引擎。',
           style: theme.textTheme.labelSmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
           ),
@@ -1458,9 +1459,9 @@ class _ModelsCard extends StatelessWidget {
                     ),
                     child: Text(
                       '随程序内置 llama-server，自动探测并选择后端：'
-                      '${llamaBackendChainLabel(Platform.isWindows ? 'windows' : Platform.isMacOS ? 'macos' : 'linux')}'
+                      '${llamaBackendChainLabel(hostPlatformKey())}'
                       '（GPU 加速，启动失败逐级降级）。\n'
-                      '${llamaBackendPlatformNote(Platform.isWindows ? 'windows' : Platform.isMacOS ? 'macos' : 'linux')}'
+                      '${llamaBackendPlatformNote(hostPlatformKey())}'
                       '默认模型：qwen3-8b（对话/生成）、bge-m3（向量），'
                       '首次使用自动下载（约 4.7 / 1.1 GB，断点续传，国内走镜像）。\n'
                       '也可把任意 GGUF 放到 llama/models/ 后填文件名。',

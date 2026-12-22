@@ -154,6 +154,23 @@ bash scripts/fetch-llama-server-macos.sh --dest "$HOME/Library/Application Suppo
   ensure 时 `--n-gpu-layers 999`，起不来降级 CPU。llama.cpp 目前**只发 arm64**（Apple Silicon）；
   Intel Mac 需自行编译 x64 `llama-server` 放 `bin/cpu/`。设置页「内置引擎」说明文案按平台区分
   （`llamaBackendChainLabel` / `llamaBackendPlatformNote`：macOS 显示 `Metal → CPU` 与 Metal 说明）。
+- 平台分支复查（2026-12-22 第四步，无 Mac 可先修的缺口）：
+  - 应用内自更新只支持 Windows：`updater.dart` 新增 `supportsInPlaceUpdate({platform})`（判断走
+    `defaultTargetPlatform`，仅 `TargetPlatform.windows` 为真）；`maybeAutoCheckUpdate` 在 macOS/Linux 直接返回，
+    设置页「关于」卡片里也只有 Windows 显示「检查更新」一行——避免把 Releases 里的 Windows zip 当成更新弹给
+    用户；`checkForUpdatesInteractive` 在其它平台返回「请到 GitHub Releases 手动下载」。
+  - 密钥存储文案不再写死 Windows DPAPI：`secret_store.dart` 新增 `secretStorageLabel(platformKey)`
+    （Windows `Windows DPAPI` / macOS `macOS 钥匙串（Keychain）` / Linux `系统密钥环（libsecret）`），
+    设置页「开启云端模型」确认框与模型页脚注按平台显示。
+  - 平台键统一：`platform_keys.dart` 新增 `hostPlatformKey({platform})`（`windows`/`macos`/`linux`），
+    设置页内核引擎说明改调它（原先两处内联三元表达式）。
+  - 启动失败诊断页：`AppPaths.platformDataDir({env, platformKey})` 只拼默认平台数据目录不探测；
+    `main.dart` 的 `_StartupFailureApp` 不再手拼 `\\portableDirName` / `%APPDATA%\\…`，用 `p.join` 与
+    `platformDataDir()`。
+  - 内置引擎 `preflight` 缺二进制提示按平台：macOS 提示 `scripts/fetch-llama-server-macos.sh` 与 `metal/cpu`
+    后端（Linux `vulkan/cpu`，Windows `cuda/vulkan/cpu`）。
+  - 测试：`test/platform_branches_test.dart`（平台中立 4 测）覆盖 `hostPlatformKey` / `secretStorageLabel` /
+    `supportsInPlaceUpdate` / `AppPaths.platformDataDir` 三端分支；`llama_paths_test` 补 macOS preflight 1 测。
 - 尚未验证（需 Mac 真机）：`xcodebuild` 编译 / 签名 / 公证、窗口尺寸与菜单、Keychain（flutter_secure_storage）、
   pasteboard 贴图、desktop_drop 拖拽、Metal 实测与降级、位置记忆文件；窗口位置记忆未实现（桌面仍用同一套）。
 

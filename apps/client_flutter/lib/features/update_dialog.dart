@@ -12,6 +12,8 @@ import '../state/app_scope.dart';
 /// 启动时静默检查更新（24 小时内只查一次；网络失败静默忽略）。
 Future<void> maybeAutoCheckUpdate(BuildContext context) async {
   if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+  // macOS/Linux 暂不支持应用内自更新：不自动检查，避免把 Windows 包当更新弹出来。
+  if (!supportsInPlaceUpdate()) return;
   final state = AppScope.of(context);
   const key = 'update_last_check';
   final now = DateTime.now().millisecondsSinceEpoch;
@@ -30,6 +32,9 @@ Future<void> maybeAutoCheckUpdate(BuildContext context) async {
 
 /// 设置页手动「检查更新」：返回一句结果提示给 SnackBar；有更新时直接弹更新对话框。
 Future<String> checkForUpdatesInteractive(BuildContext context) async {
+  if (!supportsInPlaceUpdate()) {
+    return '当前平台暂不支持应用内更新，请到 GitHub Releases 页面手动下载。';
+  }
   UpdateInfo? info;
   try {
     info = await fetchLatestUpdate();
@@ -74,7 +79,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   UpdateInfo get info => widget.info;
 
   bool get _canInstallInPlace =>
-      Platform.isWindows &&
+      supportsInPlaceUpdate() &&
       !Platform.environment.containsKey('FLUTTER_TEST');
 
   Future<void> _downloadAndInstall() async {
