@@ -123,9 +123,74 @@ typedef LlamaProcessSpawner = Future<Process> Function(
 /// 测试可注入假实现。抛错表示这次补全失败（引擎随后继续用 Vulkan/CPU）。
 typedef CudaBackendProvisioner = Future<void> Function(LlamaEngine engine);
 
+/// 当前宿主平台键（与 AppPaths / AppTheme 的平台分支约定一致）。
+String _hostPlatformKey() {
+  if (Platform.isWindows) return 'windows';
+  if (Platform.isMacOS) return 'macos';
+  return 'linux';
+}
+
+/// llama-server 可执行文件名（按平台）。
+String llamaServerBinaryName(String platformKey) =>
+    platformKey == 'windows' ? 'llama-server.exe' : 'llama-server';
+
+/// 内置引擎的目录解析结果。
+class LlamaPaths {
+  const LlamaPaths({required this.binRoots, required this.dataRoot});
+
+  /// 按顺序查找 `bin/<backend>/llama-server` 的根目录。
+  final List<String> binRoots;
+
+  /// 放 `models/` 的可写根目录。
+  final String dataRoot;
+}
+
+/// 解析内置引擎目录（平台中立，便于单测）。
+///
+/// - `override`（构造参数 root / `MDIARY_LLAMA_HOME`）：二进制与数据都用它；
+/// - Windows：绿色版跟 exe 走 `<exeDir>/llama`（没有程序目录时退应用数据目录 /
+///   临时目录），二进制与数据同一个根（原行为不变）；
+/// - macOS / Linux：AppImage 的 `/tmp/.mount_*` 是只读 mount，**数据必须可写**——
+///   [LlamaPaths.dataRoot] 固定取应用数据目录 `<AppPaths.root>/llama`（模型下载/放置）；
+///   二进制先找程序目录旁 `<exeDir>/llama`（随包，只读 mount 也能执行），
+///   再找数据目录（用户把 fetch-llama-server.sh 的输出放到那里）。
+LlamaPaths resolveLlamaPaths({
+  required String platformKey,
+  String? override,
+  String? exeDirectory,
+  String? appDataRoot,
+  String? tempDir,
+}) {
+  final forced = override?.trim() ?? '';
+  if (forced.isNotEmpty) {
+    return LlamaPaths(binRoots: <String>[forced], dataRoot: forced);
+  }
+  final temp = tempDir ?? Directory.systemTemp.path;
+  final fallback = p.join(temp, 'mdiary-llama');
+  final exe = exeDirectory?.trim() ?? '';
+  final data = appDataRoot?.trim() ?? '';
+  if (platformKey == 'windows') {
+    final base = exe.isNotEmpty
+        ? p.join(exe, 'llama')
+        : data.isNotEmpty
+        ? p.join(data, 'llama')
+        : fallback;
+    return LlamaPaths(binRoots: <String>[base], dataRoot: base);
+  }
+  final dataRoot = data.isNotEmpty ? p.join(data, 'llama') : fallback;
+  final exeLlama = exe.isNotEmpty ? p.join(exe, 'llama') : null;
+  return LlamaPaths(
+    binRoots: <String>[
+      if (exeLlama != null && !p.equals(exeLlama, dataRoot)) exeLlama,
+      dataRoot,
+    ],
+    dataRoot: dataRoot,
+  );
+}
+
 /// 内置 llama.cpp 引擎：管理随程序分发的 llama-server 子进程。
 ///
-/// 目录约定（绿色版，跟 exe 走）：
+/// 目录约定（绿色版，跟 exe 走；macOS/Linux 见 [resolveLlamaPaths]）：
 /// ```
 /// <程序目录>/llama/
 ///   bin/cuda/llama-server.exe   （fetch-llama-server.ps1 下载）
@@ -133,7 +198,10 @@ typedef CudaBackendProvisioner = Future<void> Function(LlamaEngine engine);
 ///   bin/cpu/llama-server.exe
 ///   models/qwen3-8b-q4_k_m.gguf
 /// ```
-/// 开发/测试可用环境变量 `MDIARY_LLAMA_HOME` 或构造参数 [root] 指到别处。
+/// Linux 用 `bin/<backend>/llama-server`（`scripts/fetch-llama-server.sh` 下载，可随
+/// AppImage 打包，只读 mount 里也能执行）；模型固定落可写数据目录
+/// `~/.local/share/MDiary/llama/models/`。开发/测试可用环境变量 `MDIARY_LLAMA_HOME`
+/// 或构造参数 [root] 指到别处。
 ///
 /// 每个模型一个实例（对话与向量分开进程、各占一个空闲端口），懒启动：
 /// 第一次调用才拉起，进程退出后下次调用自动重启。应用退出时 [stopAll]。
@@ -144,12 +212,14 @@ class LlamaEngine {
     CudaBackendProvisioner? cudaProvisioner,
     String? root,
     Duration? readyTimeout,
+    String? platformKey,
     void Function(String line)? log,
   }) : _hardwareProbe = hardwareProbe ?? detectLlamaBackends,
        _spawner = spawner ?? _spawn,
        _cudaProvisioner = cudaProvisioner ?? _provisionCudaFromRelease,
        _rootOverride = root,
        _readyTimeout = readyTimeout ?? const Duration(seconds: 240),
+       _platformKey = platformKey ?? _hostPlatformKey(),
        _log = log ?? _silent;
 
   /// 进程内共享实例：ModelRuntime / Embedder / 设置页都用它。
@@ -160,6 +230,7 @@ class LlamaEngine {
   final CudaBackendProvisioner _cudaProvisioner;
   final String? _rootOverride;
   final Duration _readyTimeout;
+  final String _platformKey;
   final void Function(String line) _log;
 
   final Map<String, _RunningServer> _servers = <String, _RunningServer>{};
@@ -178,7 +249,7 @@ class LlamaEngine {
   Future<void> _ensureCudaBackend() async {
     if (!Platform.isWindows) return;
     if (!_hardwareProbe().contains(LlamaBackend.cuda)) return;
-    if (File(binaryPath(LlamaBackend.cuda)).existsSync()) return;
+    if (findBinary(LlamaBackend.cuda) != null) return;
     final pending = _cudaProvisioning ??= () async {
       _log('llama-engine: 检测到 NVIDIA 显卡但缺 CUDA 后端，开始按需下载增强包…');
       try {
@@ -217,30 +288,54 @@ class LlamaEngine {
 
   LlamaBackend? get preferredBackend => _preferred;
 
-  String get root {
-    final override = _rootOverride?.trim() ?? '';
-    if (override.isNotEmpty) return override;
-    final env = Platform.environment['MDIARY_LLAMA_HOME']?.trim() ?? '';
-    if (env.isNotEmpty) return env;
-    final exeDir = AppPaths.exeDirectory;
-    if (exeDir != null) return p.join(exeDir, 'llama');
-    if (AppPaths.isInitialized) return p.join(AppPaths.root.path, 'llama');
-    return p.join(Directory.systemTemp.path, 'mdiary-llama');
+  /// 本次解析出的二进制根与数据根（见 [resolveLlamaPaths]）。
+  LlamaPaths get paths {
+    final own = _rootOverride?.trim() ?? '';
+    final override = own.isNotEmpty
+        ? own
+        : Platform.environment['MDIARY_LLAMA_HOME'];
+    return resolveLlamaPaths(
+      platformKey: _platformKey,
+      override: override,
+      exeDirectory: AppPaths.exeDirectory,
+      appDataRoot: AppPaths.isInitialized ? AppPaths.root.path : null,
+      tempDir: Directory.systemTemp.path,
+    );
   }
+
+  /// 数据根目录（`models/` 所在，必须可写）。Windows 即 `<exeDir>/llama`；
+  /// Linux/macOS 是 `<应用数据目录>/llama`（AppImage 只读 mount 不会落这里）。
+  String get root => paths.dataRoot;
+
+  /// 查找二进制的根目录顺序（见 [resolveLlamaPaths]）。
+  List<String> get binaryRoots => paths.binRoots;
 
   String get modelsDir => p.join(root, 'models');
 
-  String binaryPath(LlamaBackend backend) => p.join(
-    root,
-    'bin',
-    backend.dirName,
-    Platform.isWindows ? 'llama-server.exe' : 'llama-server',
-  );
+  /// 按 [binaryRoots] 顺序找到的后端可执行文件；没有就 null。
+  String? findBinary(LlamaBackend backend) {
+    final name = llamaServerBinaryName(_platformKey);
+    for (final rootDir in binaryRoots) {
+      final candidate = p.join(rootDir, 'bin', backend.dirName, name);
+      if (File(candidate).existsSync()) return candidate;
+    }
+    return null;
+  }
+
+  /// 后端的期望路径（不存在时给出首选根下的路径，供提示用）。
+  String binaryPath(LlamaBackend backend) =>
+      findBinary(backend) ??
+      p.join(
+        binaryRoots.first,
+        'bin',
+        backend.dirName,
+        llamaServerBinaryName(_platformKey),
+      );
 
   /// 硬件探测顺序里，本机真的有二进制的后端。
   List<LlamaBackend> availableBackends() => <LlamaBackend>[
     for (final backend in _hardwareProbe())
-      if (File(binaryPath(backend)).existsSync()) backend,
+      if (findBinary(backend) != null) backend,
   ];
 
   /// 模型名 → GGUF 文件。支持绝对路径、带/不带 `.gguf` 后缀的文件名。
@@ -278,8 +373,12 @@ class LlamaEngine {
   /// 目录内的模型（qwen3-8b / bge-m3）缺文件不算错——首次使用按需下载。
   String? preflight(String model) {
     if (availableBackends().isEmpty) {
-      return '没有找到 llama-server 可执行文件（期望 ${p.join(root, 'bin')} '
-          '下有 cuda/vulkan/cpu 任一后端）。先运行 scripts/fetch-llama-server.ps1';
+      final script = _platformKey == 'windows'
+          ? 'scripts/fetch-llama-server.ps1'
+          : 'scripts/fetch-llama-server.sh';
+      final dirs = binaryRoots.map((r) => p.join(r, 'bin')).join(' 或 ');
+      return '没有找到 llama-server 可执行文件（期望 $dirs '
+          '下有 cuda/vulkan/cpu 任一后端）。先运行 $script';
     }
     if (resolveModelFile(model) == null && llamaModelSpecFor(model) == null) {
       return '缺少模型文件 $model：请把 GGUF 放到 $modelsDir';
@@ -348,7 +447,7 @@ class LlamaEngine {
     required int ctxSize,
   }) async {
     final port = await _freePort();
-    final exe = binaryPath(backend);
+    final exe = findBinary(backend) ?? binaryPath(backend);
     final args = buildLlamaServerArgs(
       modelPath: modelFile,
       alias: model,
@@ -364,7 +463,7 @@ class LlamaEngine {
     final sink = logFile.openWrite(mode: FileMode.append);
     final tail = _TailBuffer();
     var alive = true;
-    process.stdout.listen(
+    final stdoutSub = process.stdout.listen(
       (bytes) {
         sink.add(bytes);
         tail.add(bytes);
@@ -372,7 +471,7 @@ class LlamaEngine {
       onError: (Object _) {},
       cancelOnError: false,
     );
-    process.stderr.listen(
+    final stderrSub = process.stderr.listen(
       (bytes) {
         sink.add(bytes);
         tail.add(bytes);
@@ -380,6 +479,20 @@ class LlamaEngine {
       onError: (Object _) {},
       cancelOnError: false,
     );
+    // 先退订再关日志：kill 之后管道里残余的数据不能再写进已关闭的 sink
+    // （否则抛 Bad state: StreamSink is closed，真机 stopAll 实测踩到）。
+    final subs = <StreamSubscription<List<int>>>[stdoutSub, stderrSub];
+    Future<void> closeLog() async {
+      for (final sub in subs) {
+        await sub.cancel();
+      }
+      try {
+        await sink.close();
+      } on Object {
+        // 日志关闭失败不影响退出
+      }
+    }
+
     unawaited(
       process.exitCode.then((code) {
         alive = false;
@@ -391,7 +504,7 @@ class LlamaEngine {
       await _waitReady(port, isAlive: () => alive, tail: tail);
     } on Object catch (error) {
       process.kill();
-      await sink.close();
+      await closeLog();
       throw LlamaUnavailable('$error（日志：${logFile.path}）');
     }
 
@@ -400,7 +513,7 @@ class LlamaEngine {
       model: model,
       port: port,
     );
-    return _RunningServer(handle, process, sink, () => alive);
+    return _RunningServer(handle, process, closeLog, () => alive);
   }
 
   /// 轮询 `/health`：200 = 模型加载完成；503 = 还在加载。
@@ -486,22 +599,18 @@ extension on LlamaUnavailable {
 }
 
 class _RunningServer {
-  _RunningServer(this.handle, this._process, this._sink, this._isAlive);
+  _RunningServer(this.handle, this._process, this._closeLog, this._isAlive);
 
   final LlamaServerHandle handle;
   final Process _process;
-  final IOSink _sink;
+  final Future<void> Function() _closeLog;
   final bool Function() _isAlive;
 
   bool get alive => _isAlive();
 
   Future<void> dispose() async {
     _process.kill();
-    try {
-      await _sink.close();
-    } on Object {
-      // 日志关闭失败不影响退出
-    }
+    await _closeLog();
   }
 }
 

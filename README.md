@@ -5,7 +5,7 @@
 **本地优先的 Markdown 日记 · 个人知识库 · 内置本地 AI**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#下载与安装)
-[![Version](https://img.shields.io/badge/version-1.0.0.11-green)](https://github.com/21-XXI/MDiary/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0.12-green)](https://github.com/21-XXI/MDiary/releases)
 [![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)](https://flutter.dev)
 
 日记以 **Markdown 明文**保存，本地 SQLite 为唯一真源，附件按内容哈希去重。
@@ -68,7 +68,7 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 
 ## 下载与安装
 
-前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.11）：
+前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.12）：
 
 | 包 | 适合 | 说明 |
 |---|---|---|
@@ -125,6 +125,7 @@ powershell -File ..\..\scripts\make-msi.ps1         # 出自签名 MSI
 Linux（WSL Arch 或任意带 Flutter 的 Linux；出 AppImage）：
 
 ```bash
+bash scripts/fetch-llama-server.sh       # 可选：下载 Linux 版 llama-server（默认 dist/llama-linux，打包时随 AppImage 带内置引擎）
 bash scripts/package_linux.sh            # 构建 + 出 dist/MDiary-<版本>-linux-x64.AppImage
 bash scripts/package_linux.sh --smoke    # 出包后顺手试跑 10 秒
 ```

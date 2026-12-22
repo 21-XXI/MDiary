@@ -1456,9 +1456,9 @@ class _ModelsCard extends StatelessWidget {
                     ),
                     child: Text(
                       '随程序内置 llama-server，自动探测并选择后端：'
-                      'CUDA → Vulkan → CPU（GPU 加速，启动失败逐级降级）。\n'
-                      'NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动下载'
-                      '（约 915 MB，断点续传；失败降级 Vulkan/CPU）。\n'
+                      '${Platform.isWindows ? 'CUDA → Vulkan → CPU' : 'Vulkan → CPU'}'
+                      '（GPU 加速，启动失败逐级降级）。\n'
+                      '${Platform.isWindows ? 'NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动下载（约 915 MB，断点续传；失败降级 Vulkan/CPU）。\n' : 'Linux 版的推理引擎随 AppImage 分发，显卡加速走 Vulkan（无 Vulkan 时自动用 CPU）。\n'}'
                       '默认模型：qwen3-8b（对话/生成）、bge-m3（向量），'
                       '首次使用自动下载（约 4.7 / 1.1 GB，断点续传，国内走镜像）。\n'
                       '也可把任意 GGUF 放到 llama/models/ 后填文件名。',

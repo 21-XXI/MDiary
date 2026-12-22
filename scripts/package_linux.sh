@@ -6,6 +6,7 @@
 #   bash scripts/package_linux.sh --skip-build
 #   bash scripts/package_linux.sh --skip-pub-get
 #   bash scripts/package_linux.sh --smoke     # 出包后顺手在 WSLg/X11 下试跑 10 秒
+#   bash scripts/package_linux.sh --no-llama  # 不随包内置 llama 引擎（默认有就带）
 #
 # 前置：
 #   - flutter 在 PATH（WSL Arch：~/flutter/bin）；
@@ -15,21 +16,27 @@
 #   - runtime-x86_64（可选，推荐）：放 ~/tools/runtime-x86_64 或设 $APPIMAGE_RUNTIME，
 #     避免 appimagetool 现场联网去 GitHub 拉：
 #     https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
+#   - 内置 llama 引擎：dist/llama-linux/bin/{cpu,vulkan}/llama-server（scripts/fetch-llama-server.sh
+#     下载）存在就整份拷进 AppImage 的 usr/mdiary/llama/（只读 mount 里可执行）；也可用
+#     $MDIARY_LLAMA_DIR 指定别的目录。模型不随包（落用户数据目录，见下）。
 #
 # 产物：dist/MDiary-<版本>-linux-x64.AppImage，校验和追加到 dist/SHA256SUMS.txt。
 # 数据目录：AppImage 内程序目录只读，AppPaths 自动回落到 $XDG_DATA_HOME/MDiary
-# （默认 ~/.local/share/MDiary）；也可用 MDIARY_HOME 显式指定。
+# （默认 ~/.local/share/MDiary）；也可用 MDIARY_HOME 显式指定。内置引擎的模型/下载
+# 固定落 <应用数据目录>/llama（AppImage 只读 mount 写不进去）。
 set -euo pipefail
 
 SKIP_BUILD=0
 SKIP_PUBGET=0
 SMOKE=0
+WITH_LLAMA=1
 for arg in "$@"; do
   case "$arg" in
     --skip-build) SKIP_BUILD=1 ;;
     --skip-pub-get) SKIP_PUBGET=1 ;;
     --smoke) SMOKE=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --no-llama) WITH_LLAMA=0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
@@ -68,6 +75,23 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/mdiary" "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -a "$BUNDLE/." "$APPDIR/usr/mdiary/"
+
+# ── 内置 llama 引擎（有就随包；只读 mount 里照样可执行，模型不随包）──
+LLAMA_SRC="${MDIARY_LLAMA_DIR:-$REPO/dist/llama-linux}"
+if [ "$WITH_LLAMA" -eq 1 ]; then
+  llama_found=0
+  for b in cpu vulkan; do
+    if [ -x "$LLAMA_SRC/bin/$b/llama-server" ]; then
+      mkdir -p "$APPDIR/usr/mdiary/llama/bin/$b"
+      cp -a "$LLAMA_SRC/bin/$b/." "$APPDIR/usr/mdiary/llama/bin/$b/"
+      llama_found=1
+      echo "    随包 llama 后端：$b"
+    fi
+  done
+  if [ "$llama_found" -eq 0 ]; then
+    echo "    提示：未找到 $LLAMA_SRC/bin/{cpu,vulkan}/llama-server，AppImage 不带内置引擎（先跑 scripts/fetch-llama-server.sh；或 --no-llama 跳过）"
+  fi
+fi
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh

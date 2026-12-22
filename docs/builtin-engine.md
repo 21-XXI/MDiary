@@ -24,6 +24,28 @@ llama.cpp 的 `llama-server` 作为子进程随程序管理：安装即用、不
 
 开发/测试可用环境变量 `MDIARY_LLAMA_HOME` 指到别处（如仓库 `dist/llama`）。
 
+### Linux（2026-12-22 起）
+
+```
+AppImage 内（只读 mount 可执行）             可写数据目录（~/.local/share/MDiary/llama/）
+  usr/mdiary/llama/bin/cpu/llama-server        models/qwen3-8b.gguf   # 首次使用自动下载
+  usr/mdiary/llama/bin/vulkan/llama-server     models/bge-m3.gguf
+```
+
+- 二进制来源：`bash scripts/fetch-llama-server.sh`（默认输出仓库 `dist/llama-linux`，
+  `--all` 下载探测到的全部后端，`--dest` 指到 `~/.local/share/MDiary/llama` 可直接“安装”
+  而不重新打包）；llama.cpp 的 ubuntu-x64 预编译包（CPU / Vulkan），**Linux 无 CUDA 增强包**，
+  NVIDIA 显卡走 Vulkan，Vulkan 起不来自动降级 CPU。`package_linux.sh` 会把
+  `dist/llama-linux/bin/{cpu,vulkan}` 拷进 AppImage 的 `usr/mdiary/llama/`（`--no-llama` 跳过）。
+- 目录解析：`resolveLlamaPaths()`（`lib/rag/llama_engine.dart`）。Linux/macOS 下
+  `root`（数据根）= `<应用数据目录>/llama`，二进制先在 `<程序目录>/llama`（随包）找，
+  再在数据目录找；Windows 仍只有 `<exeDir>/llama` 一个根（不变）。
+- 模型不随包，首次使用按需下载到数据目录；`LlamaEngine` 的按需下载/断点续传逻辑跨平台共用。
+- Arch WSL 实测（2026-12-22，llama.cpp b13589）：`llama-server --version` 正常；
+  用 1.2 MB 玩具 GGUF 经 `LlamaEngine.ensure` 拉起（CPU 后端，86 ms 就绪）→
+  `/v1/chat/completions` 返回 200 → `stopAll` 干净退出；AppImage 30.2 MB 试跑 10 秒存活。
+  WSLg 下没装 `libvulkan.so.1` 时探测只有 CPU，属预期。
+
 ## 模型按需下载（lib/rag/llama_models.dart）
 
 - 目录：`qwen3-8b` → Qwen/Qwen3-8B-GGUF 的 Q4_K_M；`bge-m3` → gpustack/bge-m3-GGUF 的 FP16。

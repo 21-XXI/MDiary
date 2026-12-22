@@ -437,7 +437,7 @@ RAG 的产物统一放 `<库目录>/rag/`：索引可重建；`reports/` 与 `so
 | core/file_drop_channel.dart | WM_DROPFILES 自写通道 | 换 desktop_drop（覆盖三桌面端，删自写通道）**（已落地 2026-12-21，Dart/native 通道均已删，见 reviews/2026-12-21-desktop-drop.md）**；移动端 receive_sharing_intent 分享接收 |
 | core/secret_store.dart | DPAPI via ffi，非 Windows 明文回落 | 换 flutter_secure_storage（Keychain/Keystore/libsecret/DPAPI 全覆盖）**（已落地 2026-12-21，旧 dpapi:/b64: 只读兼容 + 启动迁移，见 reviews/2026-12-21-secret-store-fss.md）** |
 | core/app_paths.dart | exe 旁绿色版目录 + 目录迁移 | 桌面沿用（macOS 回退 Application Support、Linux ~/.local/share）**（核查 2026-12-21：回落链与单测已覆盖 macos/linux，无需改动）**；移动端 path_provider 沙箱，多库/换目录简化为沙箱内固定库 + 导入导出 |
-| rag/llama_engine、llama_cuda、updater | llama-server.exe / CUDA / 自更新 | macOS/Linux 用现成 llama-server 构建（macOS 走 Metal）；移动端隐藏，更新走商店 |
+| rag/llama_engine、llama_cuda、updater | llama-server.exe / CUDA / 自更新 | macOS/Linux 用现成 llama-server 构建（macOS 走 Metal）**（Linux 已落地 2026-12-22：`fetch-llama-server.sh` 下 ubuntu x64 Vulkan/CPU 预编译版随 AppImage 分发；`resolveLlamaPaths` 把二进制与可写数据根分离，模型落 `<应用数据目录>/llama/models`；CUDA 增强包仅 Windows）**；移动端隐藏，更新走商店 |
 
 UI 断点（手机/平板/桌面三档）：
 - < 600dp：单栏，列表 ↔ 编辑器整页切换，日历收进抽屉或顶部横滑条；
@@ -522,7 +522,7 @@ v3.1：
 | 阶段 | 内容 | 估算 |
 |---|---|---|
 | 公共前置 | 平台抽象层收口（§11.2） | ~1 周 |
-| Linux | AppImage 打包、libsecret、字体路径 | ~1 周 **（脚手架+构建+AppImage+位置记忆+字体回落+libsecret 实测已过 2026-12-21/22；剩余引擎）** |
+| Linux | AppImage 打包、libsecret、字体路径 | ~1 周 **（已完成 2026-12-21/22：脚手架+构建+AppImage+位置记忆+字体回落+libsecret 实测+内置 llama 引擎）** |
 | macOS | 移植 + 签名公证（开发者账号 $99/年、沙箱 entitlements） | 1–2 周 |
 | Android | 手机+平板：响应式三档、触摸交互、SAF 导出、分享接收、触屏首发四项（§11.4） | 3–4 周 + 平板断点 ~1 周 |
 | iOS | 复用 Android 成果 + 审核风险 | 2–3 周 |
@@ -574,7 +574,7 @@ v3.1：
    - 验收：主题切换不破坏可读性；像素字号档位与等宽对齐；星图等自绘组件无配色冲突。
 2. **§11 多端移植**：公共前置 → Linux → macOS → Android（手机+平板）→ iOS；
    - 公共前置（§11.2）**已落地 2026-12-21**：secret_store → flutter_secure_storage（旧密文启动迁移）、desktop_drop 替换自写拖拽、clipboard_image 补 macOS/Linux（pasteboard）、app_paths 核查无需改动；
-   - **Linux 站已起步 2026-12-21**：Arch WSL 3.50.3 环境，`linux/` runner 脚手架已入库，首个 `flutter build linux --release` 通过（32MB bundle），WSLg 实测可运行；Linux 跑 260 个平台中立测试全过（57 个测试文件 `@TestOn('windows')` 不在 Linux 跑，属设计）。`scripts/package_linux.sh` 已能出 **AppImage（12.6 MB）** 并在 WSLg 下试跑通过，数据目录自动回落 `~/.local/share/MDiary`；位置记忆文件在 macOS/Linux 改放 `<应用数据目录>/MDiary/`（AppImage 下「更改数据目录」可用）；字体回落链与设置页候选按平台区分（Linux 默认编辑器字体 `Noto Sans Mono CJK SC`）。libsecret/gnome-keyring 实测通过（2026-12-22，Arch WSL：写入→新进程读回→释放；keyring 未启动时 gdbus 预检直接降级，不卡死）。**待办**：Linux 版 llama-server 获取/组装 + AppImage 下引擎/模型目录改可写位置（现 `LlamaEngine.root` 走 `exeDirectory` 指向只读 mount）；
+   - **Linux 站已起步 2026-12-21**：Arch WSL 3.50.3 环境，`linux/` runner 脚手架已入库，首个 `flutter build linux --release` 通过（32MB bundle），WSLg 实测可运行；Linux 跑 260 个平台中立测试全过（57 个测试文件 `@TestOn('windows')` 不在 Linux 跑，属设计）。`scripts/package_linux.sh` 已能出 **AppImage（12.6 MB）** 并在 WSLg 下试跑通过，数据目录自动回落 `~/.local/share/MDiary`；位置记忆文件在 macOS/Linux 改放 `<应用数据目录>/MDiary/`（AppImage 下「更改数据目录」可用）；字体回落链与设置页候选按平台区分（Linux 默认编辑器字体 `Noto Sans Mono CJK SC`）。libsecret/gnome-keyring 实测通过（2026-12-22，Arch WSL：写入→新进程读回→释放；keyring 未启动时 gdbus 预检直接降级，不卡死）。内置 llama 引擎落地（2026-12-22）：`scripts/fetch-llama-server.sh` 取 llama.cpp b13589 ubuntu-x64 CPU 版（Arch WSL 无 libvulkan，探测为 CPU），`package_linux.sh` 自动随包打进 AppImage（`usr/mdiary/llama/`，13.1 → 30.2 MB，--smoke 10 秒存活）；`resolveLlamaPaths` 把二进制根与可写数据根分离（Linux 模型落 `~/.local/share/MDiary/llama/models`）；真机用引擎代码 + 1.2 MB 玩具 GGUF 实测：`ensure` 86ms 就绪、`/v1/chat/completions` 200 返回正文、`stopAll` 干净退出（并修掉 kill 后残余输出写已关闭日志 sink 的未捕获异常）。**Linux 站完成**，下一步：macOS 站（或用户指定的实机验收项并入发布门槛）；
 3. **§11.5 手写**：P1（格式+GC+多页+统一渲染）→ P1.5 board → P2 PencilKit → P3 androidx.ink；星图集成与 P2 并行；
 4. **候选未立项**：附件稳定性包（大文件后台 isolate/分段事务、pathFor 异步、缓存 LRU、完整性校验）、全局附件页、窗口内查看器 P1（暂缓）。
 

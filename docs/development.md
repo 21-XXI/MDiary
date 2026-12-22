@@ -85,9 +85,16 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
   也可用 `MDIARY_HOME` 显式指定。位置记忆文件在 macOS/Linux 放
   `<应用数据目录>/MDiary/mdiary-location.txt`（Windows 仍是 exe 旁），所以 AppImage 下
   「设置里更改数据目录」也能记住新目录。
-- 已知未上：内置 llama 引擎（二进制名已按平台区分，Linux 找 `llama-server`，但没有 Linux
-  版 `llama-server` 的获取/组装脚本；且 AppImage 下 `exeDirectory` 指向只读 mount，
-  模型与引擎目录需改到可写位置）。
+- 内置 llama 引擎：`scripts/fetch-llama-server.sh` 下载 Linux 版 `llama-server`
+  （llama.cpp b13589 起，`--all` 探测到的后端全下：有 `libvulkan.so.1` 下 Vulkan，CPU 兜底；
+  Linux 无 CUDA 增强包，NVIDIA 走 Vulkan）。产物默认 `dist/llama-linux/bin/<后端>/`，
+  `package_linux.sh` 自动拷进 AppImage 的 `usr/mdiary/llama/`（`--no-llama` 跳过，
+  `MDIARY_LLAMA_DIR` 可指定别的源；只留 `llama-server` + 同目录 `.so`，CPU 后端 49 MB、AppImage 约 30 MB）。
+  AppImage 只读 mount 下二进制照样可执行；**模型固定落可写数据目录**
+  `<应用数据目录>/llama/models/`（Linux 默认 `~/.local/share/MDiary/llama/models/`，首次使用
+  按需下载 qwen3-8b / bge-m3，也可手动放 GGUF；设置 → 模型 填文件名即可）。目录解析见
+  `resolveLlamaPaths()`：Linux/macOS 二进制先找 `<exeDir>/llama`（随包）再找数据目录；
+  Windows 仍是 `<exeDir>/llama` 一个根。`MDIARY_LLAMA_HOME` 显式指定时二进制与数据都跟它走。
 - 字体：回落链与设置页候选按平台区分（`AppTheme.uiFontFallback / monoFontFallback /
   uiFontOptions / editorFontOptions / defaultEditorFont`）；Linux 默认编辑器字体为
   `Noto Sans Mono CJK SC`（`noto-fonts-cjk`），设置页只列 Linux 本有的思源黑体/宋体/等宽。

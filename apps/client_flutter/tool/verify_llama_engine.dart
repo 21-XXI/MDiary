@@ -2,7 +2,8 @@
 //
 // 用法（client_flutter 目录下）：
 //   dart run tool/verify_llama_engine.dart [llama根目录]
-// 默认根目录 ..\..\dist\llama（fetch-llama-server.ps1 的默认输出）。
+// 默认根目录：Windows 为 ..\..\dist\llama（fetch-llama-server.ps1 的默认输出），
+// Linux/macOS 为 ../../dist/llama-linux（fetch-llama-server.sh 的默认输出）。
 import 'dart:io';
 
 import 'package:mdiary/rag/embedder.dart';
@@ -14,7 +15,15 @@ import 'package:path/path.dart' as p;
 Future<void> main(List<String> args) async {
   final root = args.isNotEmpty
       ? args.first
-      : p.canonicalize(p.join(p.current, '..', '..', 'dist', 'llama'));
+      : p.canonicalize(
+          p.join(
+            p.current,
+            '..',
+            '..',
+            'dist',
+            Platform.isWindows ? 'llama' : 'llama-linux',
+          ),
+        );
   final engine = LlamaEngine(root: root, log: stdout.writeln);
   stdout.writeln('引擎根目录：$root');
   stdout.writeln(
