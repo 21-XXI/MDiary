@@ -89,7 +89,11 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
   （llama.cpp b13589 起，`--all` 探测到的后端全下：有 `libvulkan.so.1` 下 Vulkan，CPU 兜底；
   Linux 无 CUDA 增强包，NVIDIA 走 Vulkan）。产物默认 `dist/llama-linux/bin/<后端>/`，
   `package_linux.sh` 自动拷进 AppImage 的 `usr/mdiary/llama/`（`--no-llama` 跳过，
-  `MDIARY_LLAMA_DIR` 可指定别的源；只留 `llama-server` + 同目录 `.so`，CPU 后端 49 MB、AppImage 约 30 MB）。
+  `MDIARY_LLAMA_DIR` 可指定别的源；只留 `llama-server` + 同目录 `.so`，CPU 49 MB / Vulkan 63 MB，
+  AppImage 单 CPU 约 30.2 MB、cpu+vulkan 双后端 41.2 MB）。Vulkan 版需要系统有 `libvulkan.so.1`
+  （Arch：`vulkan-icd-loader`；WSL2 还可装 `vulkan-dzn` 走 D3D12 用宿主 GPU、`vulkan-tools` 用
+  `vulkaninfo` 检查）——探测到 `libvulkan.so.1` 才会下 Vulkan，否则只下 CPU；运行时 Vulkan 起不来
+  自动降级 CPU（Arch WSL 实测：dzn 认出 GTX 1660 Ti，Vulkan 4.1 s 就绪；假失败时 0.9 s 切 CPU）。
   AppImage 只读 mount 下二进制照样可执行；**模型固定落可写数据目录**
   `<应用数据目录>/llama/models/`（Linux 默认 `~/.local/share/MDiary/llama/models/`，首次使用
   按需下载 qwen3-8b / bge-m3，也可手动放 GGUF；设置 → 模型 填文件名即可）。目录解析见

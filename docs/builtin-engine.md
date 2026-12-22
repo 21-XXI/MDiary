@@ -41,10 +41,15 @@ AppImage 内（只读 mount 可执行）             可写数据目录（~/.loc
   `root`（数据根）= `<应用数据目录>/llama`，二进制先在 `<程序目录>/llama`（随包）找，
   再在数据目录找；Windows 仍只有 `<exeDir>/llama` 一个根（不变）。
 - 模型不随包，首次使用按需下载到数据目录；`LlamaEngine` 的按需下载/断点续传逻辑跨平台共用。
-- Arch WSL 实测（2026-12-22，llama.cpp b13589）：`llama-server --version` 正常；
-  用 1.2 MB 玩具 GGUF 经 `LlamaEngine.ensure` 拉起（CPU 后端，86 ms 就绪）→
-  `/v1/chat/completions` 返回 200 → `stopAll` 干净退出；AppImage 30.2 MB 试跑 10 秒存活。
-  WSLg 下没装 `libvulkan.so.1` 时探测只有 CPU，属预期。
+- Arch WSL 实测（2026-12-22，CPU = llama.cpp b13589 / Vulkan = b13590）：`llama-server --version` 正常；
+  用 1.2 MB 玩具 GGUF 经 `LlamaEngine.ensure` 拉起 → `/v1/chat/completions` 返回 200 → `stopAll` 干净退出。
+  - 只有 CPU 后端时：探测 `[cpu]`，ensure 86 ms 就绪；AppImage 30.2 MB 试跑 10 秒存活。
+  - 补装 Vulkan 后（`vulkan-icd-loader vulkan-tools vulkan-dzn vulkan-swrast`）：探测 `[vulkan, cpu]`，
+    WSL2 的 D3D12 Dozen 驱动认出宿主 `NVIDIA GeForce GTX 1660 Ti`（另有 llvmpipe 兜底），
+    ensure 自动选中 **Vulkan**（含设备初始化 4.1 s）→ 补全 200（日志里 dzn 的 “not a conformant Vulkan
+    implementation” 警告属正常）。AppImage 带 cpu+vulkan 双后端 41.2 MB，试跑 10 秒存活。
+  - 降级实测：把 vulkan 的 `llama-server` 换成立刻退出 1 的假程序（模拟 Vulkan 起不来）→ 引擎记
+    「vulkan 启动失败：进程提前退出…」后自动切 **CPU**（0.9 s 就绪），补全仍 200。
 
 ## 模型按需下载（lib/rag/llama_models.dart）
 
