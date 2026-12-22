@@ -4,6 +4,7 @@ library;
 import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -130,6 +131,35 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
     expect(state.editorZen, isFalse);
+  }, skip: skip);
+
+  testWidgets('macOS：⌘⇧F 进出专注，⌘F 是搜索不切专注', (tester) async {
+    // 必须在测试体结束前清空（flutter_test 不变式检查早于 tearDown）。
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      await pumpApp(tester);
+      await createEntry(tester);
+
+      Future<void> sendMeta(LogicalKeyboardKey key, {bool shift = false}) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(key);
+        if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await sendMeta(LogicalKeyboardKey.keyF, shift: true);
+      expect(state.editorZen, isTrue);
+
+      await sendMeta(LogicalKeyboardKey.keyF);
+      expect(state.editorZen, isTrue, reason: '⌘F 是搜索，不切专注');
+
+      await sendMeta(LogicalKeyboardKey.keyF, shift: true);
+      expect(state.editorZen, isFalse);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   }, skip: skip);
 
   testWidgets('切到另一篇日记自动退出专注', (tester) async {

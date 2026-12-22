@@ -125,15 +125,25 @@ bash scripts/fetch-llama-server-macos.sh --dest "$HOME/Library/Application Suppo
 - 数据目录：`AppPaths` 在 macOS 回退 `~/Library/Application Support/MDiary`（含 `logs/`、
   `llama/models/`、位置记忆 `mdiary-location.txt`）；`MDIARY_HOME` 覆盖照旧。
 - 快捷键主修饰键：`lib/core/platform_keys.dart` 的 `isPrimaryModifierPressed()` ——
-  Windows/Linux 认 Ctrl，macOS 认 ⌘（Command）并兼容 Ctrl；已替换 5 处原 `isControlPressed` 判断：
-  编辑器撤销/重做（`entry_editor_page.dart` 3 处）、全局快捷键新建 `N` / 保存 `S` / 专注 `Shift+F`
-  （`home_page.dart`）、块源码编辑器的提交（`block_source_editor.dart`，原 Ctrl+Enter，macOS 为 ⌘+Enter）。
+  Windows/Linux 认 Ctrl，macOS 认 ⌘（Command）并兼容 Ctrl。判断依据是 `defaultTargetPlatform`
+  （`TargetPlatform`，可传 `platform:` 覆盖），不是 `Platform.isMacOS`：生产环境两者一致，
+  测试里可用 `debugDefaultTargetPlatformOverride = TargetPlatform.macOS` 把整套界面切到 macOS 验证
+  ⌘ 快捷键（`test/macos_shortcuts_test.dart` 平台中立；`undo_test` / `zen_mode_test` / `app_widget_test`
+  各有 macOS 用例；`debugDefaultTargetPlatformOverride` 须在测试体内 try/finally 复位，flutter_test
+  的不变式检查早于 tearDown）。已替换 5 处原 `isControlPressed` 判断：编辑器撤销/重做
+  （`entry_editor_page.dart` 3 处）、全局快捷键新建 `N` / 保存 `S` / 专注 `F`（`home_page.dart`）、
+  块源码编辑器的提交（`block_source_editor.dart`，原 Ctrl+Enter，macOS 为 ⌘+Enter）。
+- 界面快捷键文案：`primaryModifierLabel()` / `primaryShortcutLabel('Shift+Z')` 按平台生成——
+  Windows/Linux `Ctrl+Z` / `Ctrl+Shift+Z`，macOS `⌘Z` / `⌘⇧Z` / `⌘Enter`。已覆盖编辑器菜单
+  （撤销/重做/查找替换/命令面板）与 tooltip（粘贴截图/专注模式）、首页搜索框提示与空库提示
+  （`按 ⌘N 开始写第一篇`）、设置页快捷键列表（`⌘ + N` 等）。
 - 字体：`AppTheme` 在 macOS 候选为 苹方 / 冬青黑体 / 宋体-简，编辑器默认 `Menlo`（回落链仅单测覆盖）。
 - 内置 llama 引擎：`scripts/fetch-llama-server-macos.sh` 下载 llama.cpp 的 `macos-arm64` 预编译包
   （如 b13590，17.1 MB → 解压约 35 MB），只留 `llama-server` + `*.dylib` + LICENSE 放 `bin/metal/`；
   `detectLlamaBackends()` 在 macOS 走 `llamaBackendOrder(platformKey: 'macos')` = `[metal, cpu]`，
   ensure 时 `--n-gpu-layers 999`，起不来降级 CPU。llama.cpp 目前**只发 arm64**（Apple Silicon）；
-  Intel Mac 需自行编译 x64 `llama-server` 放 `bin/cpu/`。
+  Intel Mac 需自行编译 x64 `llama-server` 放 `bin/cpu/`。设置页「内置引擎」说明文案按平台区分
+  （`llamaBackendChainLabel` / `llamaBackendPlatformNote`：macOS 显示 `Metal → CPU` 与 Metal 说明）。
 - 尚未验证（需 Mac 真机）：`xcodebuild` 编译 / 签名 / 公证、窗口尺寸与菜单、Keychain（flutter_secure_storage）、
   pasteboard 贴图、desktop_drop 拖拽、Metal 实测与降级、位置记忆文件；窗口位置记忆未实现（桌面仍用同一套）。
 

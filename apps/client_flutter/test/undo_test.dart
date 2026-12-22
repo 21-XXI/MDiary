@@ -4,6 +4,7 @@ library;
 import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -93,6 +94,19 @@ void main() {
   Future<void> settleSave(WidgetTester tester) async {
     await tester.pump(const Duration(seconds: 1));
     await tester.runAsync(() => state.flushNow());
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> cmd(
+    WidgetTester tester,
+    LogicalKeyboardKey key, {
+    bool shift = false,
+  }) async {
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(key);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
     await tester.pumpAndSettle();
   }
 
@@ -282,6 +296,48 @@ void main() {
     await tester.pump();
     await ctrl(tester, LogicalKeyboardKey.keyZ);
     expect(controller.text, '第一行');
+  }, skip: skip);
+
+  testWidgets('macOS：⌘Z / ⇧⌘Z 撤销重做，⌘Y 也能重做', (tester) async {
+    // 必须在测试体结束前清空（flutter_test 不变式检查早于 tearDown）。
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      await pumpApp(tester);
+      await tester.enterText(find.byKey(const Key('editor-body')), '第一段');
+      await tester.pump();
+      final controller = bodyController(tester);
+      expect(controller.text, '第一段');
+
+      await cmd(tester, LogicalKeyboardKey.keyZ);
+      expect(controller.text, '', reason: 'macOS 上 ⌘Z 撤销');
+
+      await cmd(tester, LogicalKeyboardKey.keyZ, shift: true);
+      expect(controller.text, '第一段', reason: '⇧⌘Z 重做');
+
+      await cmd(tester, LogicalKeyboardKey.keyZ);
+      expect(controller.text, '');
+      await cmd(tester, LogicalKeyboardKey.keyY);
+      expect(controller.text, '第一段', reason: '⌘Y 也重做');
+      await settleSave(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, skip: skip);
+
+  testWidgets('Windows：⌘ 不是主修饰键，⌘Z 不触发撤销', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await pumpApp(tester);
+      await tester.enterText(find.byKey(const Key('editor-body')), '第一段');
+      await tester.pump();
+      final controller = bodyController(tester);
+
+      await cmd(tester, LogicalKeyboardKey.keyZ);
+      expect(controller.text, '第一段');
+      await settleSave(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   }, skip: skip);
 }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdiary/core/platform_keys.dart';
@@ -23,21 +24,91 @@ void main() {
   }
 
   test('没有修饰键：哪个平台都不算主修饰键', () {
-    expect(isPrimaryModifierPressed(HardwareKeyboard.instance, macos: true), isFalse);
-    expect(isPrimaryModifierPressed(HardwareKeyboard.instance, macos: false), isFalse);
+    for (final platform in TargetPlatform.values) {
+      expect(
+        isPrimaryModifierPressed(HardwareKeyboard.instance, platform: platform),
+        isFalse,
+        reason: '$platform',
+      );
+    }
   });
 
   test('Ctrl：所有平台都算主修饰键', () async {
     await withKeys(<LogicalKeyboardKey>[LogicalKeyboardKey.controlLeft], () async {
-      expect(isPrimaryModifierPressed(HardwareKeyboard.instance, macos: true), isTrue);
-      expect(isPrimaryModifierPressed(HardwareKeyboard.instance, macos: false), isTrue);
+      for (final platform in TargetPlatform.values) {
+        expect(
+          isPrimaryModifierPressed(
+            HardwareKeyboard.instance,
+            platform: platform,
+          ),
+          isTrue,
+          reason: '$platform',
+        );
+      }
     });
   });
 
   test('Meta（⌘）：只在 macOS 算主修饰键，Windows/Linux 不认', () async {
     await withKeys(<LogicalKeyboardKey>[LogicalKeyboardKey.metaLeft], () async {
-      expect(isPrimaryModifierPressed(HardwareKeyboard.instance, macos: true), isTrue);
-      expect(isPrimaryModifierPressed(HardwareKeyboard.instance, macos: false), isFalse);
+      expect(
+        isPrimaryModifierPressed(
+          HardwareKeyboard.instance,
+          platform: TargetPlatform.macOS,
+        ),
+        isTrue,
+      );
+      expect(
+        isPrimaryModifierPressed(
+          HardwareKeyboard.instance,
+          platform: TargetPlatform.windows,
+        ),
+        isFalse,
+      );
+      expect(
+        isPrimaryModifierPressed(
+          HardwareKeyboard.instance,
+          platform: TargetPlatform.linux,
+        ),
+        isFalse,
+      );
     });
+  });
+
+  test('不传 platform 时跟随 defaultTargetPlatform（可被测试覆盖成 macOS）', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      await withKeys(<LogicalKeyboardKey>[LogicalKeyboardKey.metaLeft], () async {
+        expect(isPrimaryModifierPressed(HardwareKeyboard.instance), isTrue);
+      });
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
+  test('快捷键文案：Windows/Linux 用 Ctrl+，macOS 用 ⌘ 并把 Shift 写成 ⇧', () {
+    expect(primaryModifierLabel(platform: TargetPlatform.windows), 'Ctrl');
+    expect(primaryModifierLabel(platform: TargetPlatform.linux), 'Ctrl');
+    expect(primaryModifierLabel(platform: TargetPlatform.macOS), '⌘');
+    expect(
+      primaryShortcutLabel('Z', platform: TargetPlatform.windows),
+      'Ctrl+Z',
+    );
+    expect(
+      primaryShortcutLabel('Shift+Z', platform: TargetPlatform.linux),
+      'Ctrl+Shift+Z',
+    );
+    expect(primaryShortcutLabel('N', platform: TargetPlatform.macOS), '⌘N');
+    expect(
+      primaryShortcutLabel('Shift+Z', platform: TargetPlatform.macOS),
+      '⌘⇧Z',
+    );
+    expect(
+      primaryShortcutLabel('Shift+F', platform: TargetPlatform.macOS),
+      '⌘⇧F',
+    );
+    expect(
+      primaryShortcutLabel('Enter', platform: TargetPlatform.macOS),
+      '⌘Enter',
+    );
   });
 }

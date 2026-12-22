@@ -5,6 +5,7 @@ import 'dart:ffi' hide Size;
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -187,6 +188,30 @@ void main() {
 
     expect(state.entryRepo.count(), 1, reason: '不应再建第二篇');
     expect(state.selected?.bodyMd, contains('第一篇的内容'));
+  }, skip: skipWidgetTests);
+
+  testWidgets('macOS：⌘N 新建日记，搜索框提示显示 ⌘F', (tester) async {
+    // 必须在测试体结束前清空（flutter_test 不变式检查早于 tearDown）。
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    try {
+      await pumpApp(tester);
+      expect(
+        find.widgetWithText(TextField, '搜索标题、正文或标签（⌘F）'),
+        findsOneWidget,
+      );
+      expect(state.entryRepo.count(), 0);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyN);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+
+      expect(state.entryRepo.count(), 1);
+      expect(state.selected, isNotNull);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   }, skip: skipWidgetTests);
 
   testWidgets('搜索按中文子串过滤，清空后恢复', (tester) async {

@@ -1,13 +1,31 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+bool _isMac(TargetPlatform? platform) =>
+    (platform ?? defaultTargetPlatform) == TargetPlatform.macOS;
 
 /// 快捷键的主修饰键：Windows/Linux 是 Ctrl，macOS 是 Command（⌘）。
 ///
 /// 组合键（Ctrl/Cmd+Z、Y、N、S、F、Enter 等）统一走这里判断；
 /// macOS 上也接受 Ctrl（外接 PC 键盘或跨端习惯仍可用 Ctrl），Windows/Linux 不认 Meta。
-/// [macos] 可显式传入，便于单测脱离宿主平台。
-bool isPrimaryModifierPressed(HardwareKeyboard keyboard, {bool? macos}) {
-  final isMac = macos ?? Platform.isMacOS;
-  return keyboard.isControlPressed || (isMac && keyboard.isMetaPressed);
+///
+/// 平台用 [TargetPlatform]（默认 [defaultTargetPlatform]）而不是 `Platform.isMacOS`：
+/// 生产环境两者一致，测试里可用 `debugDefaultTargetPlatformOverride` 把平台切成 macOS
+/// 来验证界面层的 ⌘ 快捷键。
+bool isPrimaryModifierPressed(
+  HardwareKeyboard keyboard, {
+  TargetPlatform? platform,
+}) {
+  return keyboard.isControlPressed ||
+      (_isMac(platform) && keyboard.isMetaPressed);
+}
+
+/// 界面文案里的主修饰键标签：macOS 为 `⌘`，其余平台为 `Ctrl`。
+String primaryModifierLabel({TargetPlatform? platform}) =>
+    _isMac(platform) ? '⌘' : 'Ctrl';
+
+/// 组合键文案：Windows/Linux `Ctrl+Shift+Z`，macOS `⌘⇧Z`（`Shift+`→`⇧`、`Alt+`→`⌥`）。
+String primaryShortcutLabel(String keys, {TargetPlatform? platform}) {
+  if (!_isMac(platform)) return 'Ctrl+$keys';
+  return '⌘${keys.replaceAll('Shift+', '⇧').replaceAll('Alt+', '⌥')}';
 }

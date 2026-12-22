@@ -5,9 +5,11 @@ import 'package:path/path.dart' as p;
 
 import '../core/app_info.dart';
 import '../core/formatters.dart';
+import '../core/platform_keys.dart';
 import '../core/theme.dart';
 import '../data/data_root_migration.dart';
 import '../core/secret_store.dart';
+import '../rag/llama_engine.dart';
 import '../rag/model_registry.dart';
 import '../rag/model_runtime.dart';
 import '../rag/rag_settings.dart';
@@ -444,24 +446,24 @@ class SettingsPage extends StatelessWidget {
           const SectionLabel('快捷键'),
           Card(
             child: Column(
-              children: const <Widget>[
+              children: <Widget>[
                 ListTile(
                   dense: true,
-                  leading: Icon(Icons.add),
-                  title: Text('新建日记'),
-                  trailing: Text('Ctrl + N'),
+                  leading: const Icon(Icons.add),
+                  title: const Text('新建日记'),
+                  trailing: Text('${primaryModifierLabel()} + N'),
                 ),
                 ListTile(
                   dense: true,
-                  leading: Icon(Icons.save_outlined),
-                  title: Text('立即保存'),
-                  trailing: Text('Ctrl + S'),
+                  leading: const Icon(Icons.save_outlined),
+                  title: const Text('立即保存'),
+                  trailing: Text('${primaryModifierLabel()} + S'),
                 ),
                 ListTile(
                   dense: true,
-                  leading: Icon(Icons.search),
-                  title: Text('聚焦搜索'),
-                  trailing: Text('Ctrl + F'),
+                  leading: const Icon(Icons.search),
+                  title: const Text('聚焦搜索'),
+                  trailing: Text('${primaryModifierLabel()} + F'),
                 ),
               ],
             ),
@@ -1456,9 +1458,9 @@ class _ModelsCard extends StatelessWidget {
                     ),
                     child: Text(
                       '随程序内置 llama-server，自动探测并选择后端：'
-                      '${Platform.isWindows ? 'CUDA → Vulkan → CPU' : 'Vulkan → CPU'}'
+                      '${llamaBackendChainLabel(Platform.isWindows ? 'windows' : Platform.isMacOS ? 'macos' : 'linux')}'
                       '（GPU 加速，启动失败逐级降级）。\n'
-                      '${Platform.isWindows ? 'NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动下载（约 915 MB，断点续传；失败降级 Vulkan/CPU）。\n' : 'Linux 版的推理引擎随 AppImage 分发，显卡加速走 Vulkan（无 Vulkan 时自动用 CPU）。\n'}'
+                      '${llamaBackendPlatformNote(Platform.isWindows ? 'windows' : Platform.isMacOS ? 'macos' : 'linux')}'
                       '默认模型：qwen3-8b（对话/生成）、bge-m3（向量），'
                       '首次使用自动下载（约 4.7 / 1.1 GB，断点续传，国内走镜像）。\n'
                       '也可把任意 GGUF 放到 llama/models/ 后填文件名。',

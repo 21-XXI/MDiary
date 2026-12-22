@@ -322,7 +322,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return EmptyState(
         icon: Icons.menu_book_outlined,
         title: '还没有日记',
-        description: '按 Ctrl+N 开始写第一篇',
+        description: '按 ${primaryShortcutLabel('N')} 开始写第一篇',
         action: FilledButton.icon(
           onPressed: () => _newEntry(state),
           icon: const Icon(Icons.add, size: 18),
@@ -400,7 +400,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
               isDense: true,
-              hintText: '搜索标题、正文或标签（Ctrl+F）',
+              hintText: '搜索标题、正文或标签（${primaryShortcutLabel('F')}）',
               hintStyle: theme.textTheme.bodySmall,
               prefixIcon: const Icon(Icons.search, size: 18),
               prefixIconConstraints: const BoxConstraints(minWidth: 36),
@@ -610,7 +610,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return EmptyState(
         icon: state.query.isEmpty ? Icons.menu_book_outlined : Icons.search_off,
         title: state.query.isEmpty ? '还没有日记' : '没有匹配的日记',
-        description: state.query.isEmpty ? '按 Ctrl+N 开始写第一篇' : '换个关键词试试',
+        description: state.query.isEmpty
+            ? '按 ${primaryShortcutLabel('N')} 开始写第一篇'
+            : '换个关键词试试',
         action: state.query.isEmpty
             ? FilledButton.icon(
                 onPressed: () => _newEntry(state),

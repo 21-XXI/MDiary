@@ -49,6 +49,21 @@ List<LlamaBackend> llamaBackendOrder({
   return order;
 }
 
+/// 设置页「内置引擎」说明里的后端链文案（按平台，便于单测）。
+String llamaBackendChainLabel(String platformKey) => switch (platformKey) {
+  'windows' => 'CUDA → Vulkan → CPU',
+  'macos' => 'Metal → CPU',
+  _ => 'Vulkan → CPU',
+};
+
+/// 设置页「内置引擎」说明里的平台补充说明（按平台，便于单测）。
+String llamaBackendPlatformNote(String platformKey) => switch (platformKey) {
+  'windows' =>
+    'NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动下载（约 915 MB，断点续传；失败降级 Vulkan/CPU）。\n',
+  'macos' => 'macOS（Apple Silicon）版的推理引擎走 Metal，Metal 起不来自动用 CPU。\n',
+  _ => 'Linux 版的推理引擎随 AppImage 分发，显卡加速走 Vulkan（无 Vulkan 时自动用 CPU）。\n',
+};
+
 /// 按本机硬件给出后端优先级（见 [llamaBackendOrder]）。只看运行库是否存在，
 /// 不真跑推理——真正的可用性由启动降级链验证。
 List<LlamaBackend> detectLlamaBackends() {

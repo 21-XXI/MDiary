@@ -237,6 +237,16 @@ void main() {
       );
     });
 
+    test('设置页引擎说明文案按平台区分（Windows / macOS / Linux）', () {
+      expect(llamaBackendChainLabel('windows'), contains('CUDA'));
+      expect(llamaBackendChainLabel('macos'), 'Metal → CPU');
+      expect(llamaBackendChainLabel('linux'), 'Vulkan → CPU');
+      expect(llamaBackendPlatformNote('windows'), contains('915 MB'));
+      expect(llamaBackendPlatformNote('macos'), contains('Metal'));
+      expect(llamaBackendPlatformNote('macos'), isNot(contains('AppImage')));
+      expect(llamaBackendPlatformNote('linux'), contains('AppImage'));
+    });
+
     test('macOS：Metal 后端找 bin/metal/llama-server 并全量 offload；起不来降级 CPU', () async {
       Directory(p.join(temp.path, 'models')).createSync();
       File(p.join(temp.path, 'models', 'm.gguf')).writeAsStringSync('x');

@@ -1052,25 +1052,27 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                         PopupMenuItem<String>(
                           value: 'undo',
                           enabled: _undoTarget.canUndo,
-                          child: const Text('撤销（Ctrl+Z）'),
+                          child: Text('撤销（${primaryShortcutLabel('Z')}）'),
                         ),
                         PopupMenuItem<String>(
                           value: 'redo',
                           enabled: _undoTarget.canRedo,
-                          child: const Text('重做（Ctrl+Shift+Z）'),
+                          child: Text(
+                            '重做（${primaryShortcutLabel('Shift+Z')}）',
+                          ),
                         ),
                         const PopupMenuDivider(),
-                        const PopupMenuItem<String>(
+                        PopupMenuItem<String>(
                           value: 'find',
-                          child: Text('查找替换（Ctrl+F）'),
+                          child: Text('查找替换（${primaryShortcutLabel('F')}）'),
                         ),
                         const PopupMenuItem<String>(
                           value: 'outline',
                           child: Text('大纲'),
                         ),
-                        const PopupMenuItem<String>(
+                        PopupMenuItem<String>(
                           value: 'commands',
-                          child: Text('命令面板（Ctrl+P）'),
+                          child: Text('命令面板（${primaryShortcutLabel('P')}）'),
                         ),
                       ],
                     ),
@@ -1096,7 +1098,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                       icon: const Icon(Icons.attach_file),
                     ),
                     IconButton(
-                      tooltip: '粘贴截图（Ctrl+Shift+V）',
+                      tooltip: '粘贴截图（${primaryShortcutLabel('Shift+V')}）',
                       onPressed: _busy ? null : _pasteScreenshot,
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
@@ -1107,7 +1109,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                     ),
                     IconButton(
                       key: const Key('zen-toggle'),
-                      tooltip: '专注模式（Ctrl+Shift+F）',
+                      tooltip: '专注模式（${primaryShortcutLabel('Shift+F')}）',
                       onPressed: _toggleZen,
                       icon: const Icon(Icons.center_focus_strong_outlined),
                     ),
