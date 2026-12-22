@@ -137,6 +137,16 @@ bash scripts/fetch-llama-server-macos.sh --dest "$HOME/Library/Application Suppo
   Windows/Linux `Ctrl+Z` / `Ctrl+Shift+Z`，macOS `⌘Z` / `⌘⇧Z` / `⌘Enter`。已覆盖编辑器菜单
   （撤销/重做/查找替换/命令面板）与 tooltip（粘贴截图/专注模式）、首页搜索框提示与空库提示
   （`按 ⌘N 开始写第一篇`）、设置页快捷键列表（`⌘ + N` 等）。
+- 主菜单精简：`Runner/Base.lproj/MainMenu.xib` 去掉模板里 Flutter 不实现的菜单项——App 菜单删掉无 action 的
+  `Preferences…`（⌘,，设置入口在应用内左栏/设置按钮）；Edit 菜单只留 Cut / Copy / Paste / Select All，
+  删掉 Undo / Redo、Paste and Match Style、Delete 以及 Find / Spelling and Grammar / Substitutions /
+  Transformations / Speech 子菜单（对应 `undo:` `redo:` `performFindPanelAction:` `pasteAsPlainText:`
+  `showGuessPanel:` `toggleAutomatic*:` `uppercaseWord:` `startSpeaking:` `centerSelectionInVisibleArea:`
+  等 AppKit 选择器，Flutter 自绘文本输入不响应，留着是点不动的灰色项；撤销/重做/查找/专注由 Flutter 侧
+  `platform_keys.dart` 与编辑器按钮/「更多」菜单接管）。保留系统项（About / Services / Hide / Quit）、
+  View > Enter Full Screen、Window（Minimize / Zoom / Bring All to Front）与空 Help。
+  `test/macos_menu_xib_test.dart`（平台中立 3 测）静态守卫：保留的选择器/菜单存在、已删项不再出现、
+  `menuItem` 标签配平；无需 Mac 即可在 Arch/Windows 跑。模板原文可从 `git show a40838e:…/MainMenu.xib` 对照。
 - 字体：`AppTheme` 在 macOS 候选为 苹方 / 冬青黑体 / 宋体-简，编辑器默认 `Menlo`（回落链仅单测覆盖）。
 - 内置 llama 引擎：`scripts/fetch-llama-server-macos.sh` 下载 llama.cpp 的 `macos-arm64` 预编译包
   （如 b13590，17.1 MB → 解压约 35 MB），只留 `llama-server` + `*.dylib` + LICENSE 放 `bin/metal/`；
