@@ -87,7 +87,29 @@
 
 - Windows：`flutter analyze` 0 issue；`pwsh -NoProfile -File scripts/verify.ps1 -Local`（bump 后）全量
   **724 测试通过**（基线 712 + 新增 12：mobile_files 3 + mobile_export 8 + scaffold +1）。
-- Arch：待同步后回填。
+- Arch（2026-12-23 回填，提交 `0e8e159` 同步后）：
+  - 平台中立测试 **28 通过**（mobile_files 3 + touch_features 7 + mobile_platform 6 +
+    platform_branches 4 + android_scaffold 5 + macos_menu_xib 3）；`flutter analyze` 72 条既有 SDK
+    deprecation info（0 error / 0 warning，新增 1 条来自 `mobile_export_test.dart` 的 material import）；
+    `bash -n scripts/package_android.sh` 通过，`--help` 正常输出头部用法。
+  - `bash scripts/package_android.sh --require-signing`（未配 `android/key.properties`）退出码 **3**，
+    提示缺少有效 `android/key.properties` 四项，未启动构建。
+  - `bash scripts/package_android.sh`（默认 APK + AAB，无 key.properties 回退 debug 签名）成功：
+    - `dist/MDiary-1.0.0-android.apk` **69,155,914 字节**（66.0 MB），sha256
+      `cbe33359bd17870a35983be09fd536e230ff476e430d96e25f619fa7b458fe12`；
+    - `dist/MDiary-1.0.0-android.aab` **65,480,775 字节**（62.4 MB），sha256
+      `fc173b8e39722f7139981f8e5e01661fd28587eb1b5bbc82935063d226cdbdeb`；
+    - `apksigner verify --verbose --print-certs`：Verifies true，v2 签名 true，Signer #1
+      `C=US, O=Android, CN=Android Debug`（RSA 2048，SHA-256 `8eff7b4e...6ba16d`，符合未配置
+      key.properties 的回退预期）；
+    - `aapt2 dump badging`：`com.mdiary.mdiary`、versionCode **23** / versionName **1.0.0**、
+      compileSdk/targetSdk 36、`INTERNET`/`USE_BIOMETRIC`/`USE_FINGERPRINT` 权限、label `MDiary`；
+    - `aapt2 dump xmltree AndroidManifest.xml`：确认 `androidx.core.content.FileProvider`（authority
+      `com.mdiary.mdiary.fileprovider`、exported=false、grantUriPermissions=true、`FILE_PROVIDER_PATHS`
+      指向 `@0x7f110000`）与 `MainActivity`。
+  - 产物 `dist/` 留在 Arch（不在 Windows 仓库）；`pubspec.lock` 已还原，Arch `git status -s` 干净。
+  - 未实跑：正式 keystore 签名分支（需用户拍板生成/保管 keystore；仅验证了 key.properties 缺失回退与
+    Gradle 配置编译通过）、真机 SAF 目录写入/系统分享。
 
 ## 回滚
 
