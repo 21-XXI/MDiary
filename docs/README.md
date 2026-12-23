@@ -55,6 +55,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| `manual-test-desktop.md` | **桌面端实机验收清单**：macOS（M1–M19）/ Linux（L1–L6）/ Windows（W1–W5）待实机打勾项，下次云端发布门槛与拿到 Mac 真机后逐条验收回填 |
 | `release-notes-v1.0.0.md` | **当前版**发布说明：改动 / 验证数据 / 包与校验和 |
 | `_archive/release-notes-v1.0 … v2.18.0.md`（41 份） | 历史逐版发布说明。**查「某功能哪版做的、当时怎么验证的」首选这里** |
 | `_archive/dev-plan-*.md` / `_archive/roadmap-v2.16.md` | 已落地的开发计划与路线图（MD 引擎 / 助手栏 / agent-rag / skill v2 / v2.16） |

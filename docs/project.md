@@ -563,6 +563,7 @@ v3.1：
 
 - 映射：pubspec `A.B.C+D` → Runner.rc `FLUTTER_VERSION_*` 自动继承；README 徽章同步。
 - 门槛分级：本地提交 = analyze + test（跳过 build/smoke）；云端发布 = 全量 verify + package + MSI + smoke。（已落地：`verify.ps1 -Local`）
+- 桌面端实机待验项（macOS M1–M19 / Linux L1–L6 / Windows W1–W5）统一登记在 `docs/manual-test-desktop.md`，云端发布门槛与 Mac 真机验收时逐条打勾回填。
 - 自动化：`scripts/bump.ps1 -Local / -Release`（已落地，支持 `-DryRun`；同步 pubspec / app_info / README / Runner.rc，不自动 commit/tag）。
 
 ### 12.3 开发队列
