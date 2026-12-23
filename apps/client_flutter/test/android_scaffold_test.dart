@@ -35,7 +35,19 @@ void main() {
     expect(app, contains('versionName = flutter.versionName'));
     expect(app, contains('JavaVersion.VERSION_17'));
     expect(app, contains('JvmTarget.JVM_17'));
-    expect(read('android/settings.gradle.kts'), contains('include(":app")'));
+    final settings = read('android/settings.gradle.kts');
+    expect(settings, contains('include(":app")'));
+    // Flutter 3.50 起要求 AGP ≥ 9.1.1（模板生成的 9.1.0 会直接报错），见 reviews/2026-12-23-android-build-env.md。
+    expect(settings, contains('id("com.android.application") version "9.1.1" apply false'));
+    final properties = read('android/gradle.properties');
+    // 8GB 内存的 Arch WSL 下 8G/4G 会把 Gradle/Kotlin daemon 顶爆；锁住 4G/1G 与对应 JVM 参数。
+    expect(
+      properties,
+      contains(
+        'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m '
+        '-XX:+HeapDumpOnOutOfMemoryError',
+      ),
+    );
     expect(read('android/build.gradle.kts'), contains('google()'));
     expect(read('android/build.gradle.kts'), contains('mavenCentral()'));
     final activity =

@@ -57,7 +57,7 @@
 - `flutter test test/android_scaffold_test.dart`：4 通过。
 - `git check-ignore -v`：`local.properties`、`GeneratedPluginRegistrant.java` 被忽略；`gradlew` 不再被忽略。
 - `pwsh -NoProfile -File scripts/verify.ps1 -Local`（bump 后）：analyze 0 issue，**682 测试全过**（基线 678 + 4 新增），`pubspec.lock` 无改动。
-- Arch 同步后：见同步记录（平台中立 `android_scaffold` 4 测 + 既有平台中立测试）。
+- Arch 同步后：平台中立 `android_scaffold` 4 测 + `platform_branches` 4 测 + `macos_menu_xib` 3 测等 11 测通过，`flutter analyze` 仅既有 SDK deprecation info，`git status` 干净。
 
 ## 回滚
 

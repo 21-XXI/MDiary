@@ -186,32 +186,48 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
   pasteboard 贴图、desktop_drop 拖拽、Metal 实测与降级、位置记忆文件；窗口位置记忆未实现（桌面仍用同一套）。
   实机验收项统一登记在 `docs/manual-test-desktop.md`（macOS M1–M19），云端发布门槛/真机验收时打勾回填。
 
-### Android（2026-12-23 起：脚手架已入库，构建环境与真机待装）
+### Android（2026-12-23 起：脚手架入库，Arch 首次 debug APK 构建通过，真机待测）
 
 - 脚手架：`android/` 由 `flutter create --platforms=android --org com.mdiary --project-name mdiary .` 模板而来，
   已定制：应用名 `MDiary`（`AndroidManifest.xml`）、`applicationId` / `namespace` = `com.mdiary.mdiary`（与 macOS
   Bundle ID 一致）、`minSdk = flutter.minSdkVersion`（3.47 为 24）、`targetSdk` / `compileSdk` = 36、
-  `versionCode/versionName` 继承 pubspec 的 `version`（如 `1.0.0+18` → 18 / 1.0.0，每次 `bump.ps1` 自动变）、Kotlin/JVM 17。
+  `versionCode/versionName` 继承 pubspec 的 `version`（如 `1.0.0+19` → 19 / 1.0.0，每次 `bump.ps1` 自动变）、Kotlin/JVM 17。
   主 manifest 加了 `INTERNET` 权限（内置 llama 走 127.0.0.1 随机端口同样需要；模型下载/云端模型/检查更新也依赖）。
 - Gradle：`android/gradle/wrapper`（wrapper jar + `gradlew`/`gradlew.bat`）**入库**（与 flutter 模板默认的
   `android/.gitignore` 不同，已去掉那三行忽略，新克隆没装全局 gradle 也能构建）；`local.properties`、
   `GeneratedPluginRegistrant.java`、`gradle-wrapper` 缓存、`key.properties`、`*.keystore/*.jks` 不入库。
-  Gradle 9.3.1 + AGP 9.1.0 + Kotlin 2.4.0（模板默认）；`android/gradle.properties` 的 `-Xmx8G` 保持模板值。
+  Gradle 9.3.1 + AGP 9.1.1 + Kotlin 2.4.0；**AGP 不能用模板的 9.1.0**：Flutter 3.50+（Arch 3.50.3）要求
+  AGP ≥ 9.1.1，低了 `assembleDebug` 直接报 `Failed to apply plugin 'dev.flutter.flutter-gradle-plugin'` 失败。
+  `android/gradle.properties` 的 `org.gradle.jvmargs` 从模板 `-Xmx8G -XX:MaxMetaspaceSize=4G` 下调为
+  `-Xmx4G -XX:MaxMetaspaceSize=1G -XX:ReservedCodeCacheSize=256m`（Arch WSL 仅 ~8GB 内存，Gradle + Kotlin
+  双 daemon 同时起会吃紧/OOM；Windows 16GB 也够用）。
 - 插件：`sqlite3_flutter_libs`、`flutter_secure_storage`、`file_picker`、`desktop_drop`、`pasteboard` 都声明了
   Android 支持（见 `.flutter-plugins-dependencies` 的 `android:` 段），脚手架阶段无需改插件依赖。
   `desktop_drop` / `pasteboard` 在移动端是否与桌面同语义（§11.3 计划用分享接收替代拖拽/截图粘贴）等真机再核。
-- 构建环境（本机 Windows 与 Arch WSL 目前都**没有** JDK / Android SDK，`flutter doctor` 报
+- 构建环境（**Arch WSL 已装好并实测通过**；Windows 本机仍未装 JDK/Android SDK，`flutter doctor` 报
   `Unable to locate Android SDK`）：
-  - 需 JDK 17+ 与 Android SDK（platform-tools、platforms;android-36、build-tools;36.x）或 Android Studio；
-  - 装好后 `flutter doctor` 的 Android toolchain 应为 ✓；首次构建会下载 Gradle 9.3.1 与 AGP 依赖（数百 MB）；
-  - `flutter build apk --debug` / `flutter build apk --release` → `build/app/outputs/flutter-apk/`；
+  - Arch 侧：`jdk17-openjdk`（`JAVA_HOME=/usr/lib/jvm/java-17-openjdk`）、cmdline-tools `~/android-sdk/cmdline-tools/latest`
+    （13114758），`sdkmanager` 装 `platform-tools`、`platforms;android-36`、`build-tools;36.0.0`、`build-tools;36.1.0`
+    （首次构建时插件还自动拉了 `platforms;android-34/35` 与 `CMake 3.22.1`；SDK 共约 3.1GB，`~/.gradle` 约 5.1GB）；
+    `flutter config --android-sdk "$HOME/android-sdk"`，`flutter doctor` 的 Android toolchain 显示 ✓（SDK 36.1.0）。
+  - 构建命令（Arch，带镜像与 JDK/SDK 环境变量）：`flutter build apk --debug --no-tree-shake-icons`
+    → `build/app/outputs/flutter-apk/app-debug.apk`；release：`flutter build apk --release --no-tree-shake-icons`、
     `flutter build appbundle --release` → AAB（商店用）。手机与平板同一 APK（§11.1）。
+  - 首次构建会下载 Gradle 9.3.1 发行包（~768MB）与 AGP/Kotlin 依赖（网络慢时约 10+ 分钟），之后走缓存。
+  - 已实测（2026-12-23，Arch 3.50.3）：`app-debug.apk` 169,065,602 字节，包名 `com.mdiary.mdiary`、
+    versionCode 18 / versionName 1.0.0、compileSdk/targetSdk 36、`INTERNET` 权限、ABI `arm64-v8a` /
+    `armeabi-v7a` / `x86_64`、调试签名校验通过。注意 Arch 跑完 `pub get` 会改写 `pubspec.lock`，记得 `git checkout`
+    还原；`android/gradle.properties` / `settings.gradle.kts` 的改动已入库。
+  - 已知告警（未处理）：Arch Flutter 3.50.3 对 Gradle 9.3.1 发「support … will soon be dropped，至少升到 9.5.0」
+    的警告（不影响当前构建）；后续升级 Gradle 时再复验。
 - release 签名：`android/app/build.gradle.kts` 的 release 暂时沿用 debug 签名（能出可安装包），
   正式分发的 keystore + `key.properties` 待做；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。
 - 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET` 权限、包名/版本继承、
-  wrapper 入库与 `.metadata` 五平台条目（`flutter create` 曾覆盖 `.metadata` 只剩 root+android，已手动补回）。
-- 尚未验证：Android SDK 首次构建、APK 安装启动、响应式三档布局、触摸交互、SAF 导出/分享接收、触屏首发四项
-  （§11.4）都还没开始；见 `docs/project.md` §11.3/§11.4 与 §12.3 队列。
+  AGP 9.1.1 与 `-Xmx4G` jvmargs、wrapper 入库与 `.metadata` 五平台条目（`flutter create` 曾覆盖 `.metadata`
+  只剩 root+android，已手动补回）。
+- 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档布局、触摸交互、SAF 导出/分享接收、
+  触屏首发四项（§11.4）都还没开始；release 签名与 release/AAB 构建待做；见 `docs/project.md` §11.3/§11.4 与
+  §12.3 队列。
 
 ### Linux API Key 存储（libsecret / gnome-keyring）
 
