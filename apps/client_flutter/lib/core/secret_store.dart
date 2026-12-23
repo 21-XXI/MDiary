@@ -15,6 +15,10 @@ String secretStorageLabel(String platformKey) {
       return 'macOS 钥匙串（Keychain）';
     case 'linux':
       return '系统密钥环（libsecret）';
+    case 'android':
+      return 'Android Keystore';
+    case 'ios':
+      return 'iOS 钥匙串（Keychain）';
     default:
       return 'Windows DPAPI';
   }

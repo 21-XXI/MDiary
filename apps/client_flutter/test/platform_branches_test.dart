@@ -12,22 +12,37 @@ import 'package:path/path.dart' as p;
 /// - `supportsInPlaceUpdate` 只有 Windows 走应用内覆盖更新（macOS/Linux 不弹 Windows 包）；
 /// - `AppPaths.platformDataDir` 三端默认数据目录（启动失败页不再拼 Windows 反斜杠路径）。
 void main() {
-  test('hostPlatformKey：三端映射', () {
+  test('hostPlatformKey：五端映射（含移动端），isMobilePlatform/isDesktopPlatform 互斥', () {
     expect(hostPlatformKey(platform: TargetPlatform.windows), 'windows');
     expect(hostPlatformKey(platform: TargetPlatform.macOS), 'macos');
     expect(hostPlatformKey(platform: TargetPlatform.linux), 'linux');
+    expect(hostPlatformKey(platform: TargetPlatform.android), 'android');
+    expect(hostPlatformKey(platform: TargetPlatform.iOS), 'ios');
+    for (final platform in TargetPlatform.values) {
+      final mobile = isMobilePlatform(platform: platform);
+      expect(
+        mobile,
+        platform == TargetPlatform.android || platform == TargetPlatform.iOS,
+        reason: '$platform',
+      );
+      expect(isDesktopPlatform(platform: platform), !mobile, reason: '$platform');
+    }
   });
 
-  test('secretStorageLabel：三端密钥存储名称', () {
+  test('secretStorageLabel：五端密钥存储名称', () {
     expect(secretStorageLabel('windows'), 'Windows DPAPI');
     expect(secretStorageLabel('macos'), 'macOS 钥匙串（Keychain）');
     expect(secretStorageLabel('linux'), '系统密钥环（libsecret）');
+    expect(secretStorageLabel('android'), 'Android Keystore');
+    expect(secretStorageLabel('ios'), 'iOS 钥匙串（Keychain）');
   });
 
-  test('supportsInPlaceUpdate：仅 Windows 支持应用内覆盖更新', () {
+  test('supportsInPlaceUpdate：仅 Windows 支持应用内覆盖更新（移动端走应用商店）', () {
     expect(supportsInPlaceUpdate(platform: TargetPlatform.windows), isTrue);
     expect(supportsInPlaceUpdate(platform: TargetPlatform.macOS), isFalse);
     expect(supportsInPlaceUpdate(platform: TargetPlatform.linux), isFalse);
+    expect(supportsInPlaceUpdate(platform: TargetPlatform.android), isFalse);
+    expect(supportsInPlaceUpdate(platform: TargetPlatform.iOS), isFalse);
   });
 
   test('platformDataDir：三端默认应用数据目录', () {

@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,23 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart';
 
 /// A1：助手会话存储/迁移/抽屉开关/旧导航删除。
+/// 桌面（Windows）界面测试包装：flutter_test 默认把 defaultTargetPlatform 设成
+/// Android，会让移动端分支（隐藏 RAG/Agent/多库等）生效；这些用例测的是桌面布局，
+/// 统一在测试体内切到 Windows 并在结束前清空（flutter_test 不变式要求）。
+void desktopTestWidgets(
+  String description,
+  WidgetTesterCallback callback, {
+  bool skip = false,
+}) {
+  testWidgets(description, (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await callback(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, skip: skip);
+}
 void main() {
   final dll = _locateSqlite3();
   if (dll != null) {
@@ -166,7 +184,7 @@ void main() {
     expect(secondPrompt, isNot(contains('M' * 100)), reason: '中段被省略');
   });
 
-  testWidgets('抽屉开关 + Esc 收起 + 旧导航已删', (tester) async {
+  desktopTestWidgets('抽屉开关 + Esc 收起 + 旧导航已删', (tester) async {
     final db = AppDatabase.open(p.join(sandbox.path, 'mdiary.sqlite'));
     final entries = EntryRepository(db);
     final attachments = AttachmentRepository(db);

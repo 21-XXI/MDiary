@@ -27,6 +27,9 @@ class SettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final theme = Theme.of(context);
+    // 移动端（Android/iOS）：隐藏 RAG/模型/云端、多库切换、快捷键等桌面能力（§11.3），
+    // 数据目录固定为应用沙箱，不提供打开文件夹。
+    final mobile = isMobilePlatform();
     return Scaffold(
       appBar: AppBar(title: const Text('设置'), centerTitle: false),
       body: ListView(
@@ -172,21 +175,23 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
           ),
-          const SectionLabel('模型'),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: _ModelsCard(state: state),
+          if (!mobile) ...<Widget>[
+            const SectionLabel('模型'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: _ModelsCard(state: state),
+              ),
             ),
-          ),
-          _ModelHealthCard(state: state),
-          const SectionLabel('隐私与云端'),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: _RagModelsCard(state: state),
+            _ModelHealthCard(state: state),
+            const SectionLabel('隐私与云端'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: _RagModelsCard(state: state),
+              ),
             ),
-          ),
+          ],
           const SectionLabel('数据'),
           Card(
             child: Column(
@@ -209,26 +214,30 @@ class SettingsPage extends StatelessWidget {
                       ),
                     ],
                   ),
-                  trailing: IconButton(
-                    tooltip: '在资源管理器中打开',
-                    icon: const Icon(Icons.open_in_new),
-                    onPressed: () => state.openInSystem(state.libraryPath),
+                  trailing: mobile
+                      ? null
+                      : IconButton(
+                          tooltip: '在资源管理器中打开',
+                          icon: const Icon(Icons.open_in_new),
+                          onPressed: () => state.openInSystem(state.libraryPath),
+                        ),
+                ),
+                if (!mobile) ...<Widget>[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.swap_horiz),
+                    title: const Text('切换 / 新建库'),
+                    subtitle: const Text('选一个装着 mdiary.sqlite 的目录；空目录会新建一个空库'),
+                    onTap: () => _switchLibrary(context, state),
                   ),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.swap_horiz),
-                  title: const Text('切换 / 新建库'),
-                  subtitle: const Text('选一个装着 mdiary.sqlite 的目录；空目录会新建一个空库'),
-                  onTap: () => _switchLibrary(context, state),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.library_add_outlined),
-                  title: const Text('导入新库'),
-                  subtitle: const Text('从目录里选一个 .sqlite / .db，作为新库导入并切换过去'),
-                  onTap: () => _importLibrary(context, state),
-                ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.library_add_outlined),
+                    title: const Text('导入新库'),
+                    subtitle: const Text('从目录里选一个 .sqlite / .db，作为新库导入并切换过去'),
+                    onTap: () => _importLibrary(context, state),
+                  ),
+                ],
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.sd_storage_outlined),
@@ -288,13 +297,15 @@ class SettingsPage extends StatelessWidget {
                   subtitle: const Text('重命名 / 删除标签，并查看每个标签的篇数'),
                   onTap: () => _manageTags(context, state),
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.merge_type),
-                  title: const Text('合并库'),
-                  subtitle: const Text('把另一个库按 id 合并进来（同 id 保留较新的，附件按内容去重）'),
-                  onTap: () => _mergeLibrary(context, state),
-                ),
+                if (!mobile) ...<Widget>[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.merge_type),
+                    title: const Text('合并库'),
+                    subtitle: const Text('把另一个库按 id 合并进来（同 id 保留较新的，附件按内容去重）'),
+                    onTap: () => _mergeLibrary(context, state),
+                  ),
+                ],
                 if (state.dataRootNotice != null) ...<Widget>[
                   const Divider(height: 1),
                   ListTile(
@@ -330,11 +341,13 @@ class SettingsPage extends StatelessWidget {
                         ),
                     ],
                   ),
-                  trailing: IconButton(
-                    tooltip: '在资源管理器中打开',
-                    icon: const Icon(Icons.open_in_new),
-                    onPressed: () => state.openInSystem(state.dataRootPath),
-                  ),
+                  trailing: mobile
+                      ? null
+                      : IconButton(
+                          tooltip: '在资源管理器中打开',
+                          icon: const Icon(Icons.open_in_new),
+                          onPressed: () => state.openInSystem(state.dataRootPath),
+                        ),
                 ),
                 const Divider(height: 1),
                 ListTile(
@@ -371,17 +384,17 @@ class SettingsPage extends StatelessWidget {
                         _clearAttachmentCache(context, state);
                       }
                     },
-                    itemBuilder: (menuContext) =>
-                        const <PopupMenuEntry<String>>[
-                          PopupMenuItem<String>(
-                            value: 'open',
-                            child: Text('在资源管理器中打开'),
-                          ),
-                          PopupMenuItem<String>(
-                            value: 'clear',
-                            child: Text('清空缓存'),
-                          ),
-                        ],
+                    itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
+                      if (!mobile)
+                        const PopupMenuItem<String>(
+                          value: 'open',
+                          child: Text('在资源管理器中打开'),
+                        ),
+                      const PopupMenuItem<String>(
+                        value: 'clear',
+                        child: Text('清空缓存'),
+                      ),
+                    ],
                   ),
                 ),
                 const Divider(height: 1),
@@ -444,31 +457,33 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
           ),
-          const SectionLabel('快捷键'),
-          Card(
-            child: Column(
-              children: <Widget>[
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.add),
-                  title: const Text('新建日记'),
-                  trailing: Text('${primaryModifierLabel()} + N'),
-                ),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.save_outlined),
-                  title: const Text('立即保存'),
-                  trailing: Text('${primaryModifierLabel()} + S'),
-                ),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.search),
-                  title: const Text('聚焦搜索'),
-                  trailing: Text('${primaryModifierLabel()} + F'),
-                ),
-              ],
+          if (!mobile) ...<Widget>[
+            const SectionLabel('快捷键'),
+            Card(
+              child: Column(
+                children: <Widget>[
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.add),
+                    title: const Text('新建日记'),
+                    trailing: Text('${primaryModifierLabel()} + N'),
+                  ),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.save_outlined),
+                    title: const Text('立即保存'),
+                    trailing: Text('${primaryModifierLabel()} + S'),
+                  ),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.search),
+                    title: const Text('聚焦搜索'),
+                    trailing: Text('${primaryModifierLabel()} + F'),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
           const SectionLabel('关于'),
           Card(
             child: Column(

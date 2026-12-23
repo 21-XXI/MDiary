@@ -49,10 +49,16 @@ List<LlamaBackend> llamaBackendOrder({
   return order;
 }
 
+/// 内置 llama 引擎只在桌面端提供；Android/iOS 隐藏 AI 入口（§11.3），
+/// 若被误调用直接明确拒绝而不是去拼一个不存在的二进制路径。
+bool llamaEngineSupportedOnPlatform(String platformKey) =>
+    platformKey != 'android' && platformKey != 'ios';
+
 /// 设置页「内置引擎」说明里的后端链文案（按平台，便于单测）。
 String llamaBackendChainLabel(String platformKey) => switch (platformKey) {
   'windows' => 'CUDA → Vulkan → CPU',
   'macos' => 'Metal → CPU',
+  'android' || 'ios' => '移动端不提供内置引擎',
   _ => 'Vulkan → CPU',
 };
 
@@ -61,6 +67,7 @@ String llamaBackendPlatformNote(String platformKey) => switch (platformKey) {
   'windows' =>
     'NVIDIA 显卡的 CUDA 后端首次使用 AI 时自动下载（约 915 MB，断点续传；失败降级 Vulkan/CPU）。\n',
   'macos' => 'macOS（Apple Silicon）版的推理引擎走 Metal，Metal 起不来自动用 CPU。\n',
+  'android' || 'ios' => '移动端暂不提供内置推理引擎，AI 入口已隐藏。\n',
   _ => 'Linux 版的推理引擎随 AppImage 分发，显卡加速走 Vulkan（无 Vulkan 时自动用 CPU）。\n',
 };
 
@@ -168,6 +175,8 @@ typedef CudaBackendProvisioner = Future<void> Function(LlamaEngine engine);
 String _hostPlatformKey() {
   if (Platform.isWindows) return 'windows';
   if (Platform.isMacOS) return 'macos';
+  if (Platform.isAndroid) return 'android';
+  if (Platform.isIOS) return 'ios';
   return 'linux';
 }
 
@@ -414,7 +423,11 @@ class LlamaEngine {
 
   /// 启动前体检：缺什么直接说清；null 表示可以启动。
   /// 目录内的模型（qwen3-8b / bge-m3）缺文件不算错——首次使用按需下载。
+  /// 移动端（Android/iOS）不提供内置引擎，直接返回不支持说明（入口本应已隐藏）。
   String? preflight(String model) {
+    if (!llamaEngineSupportedOnPlatform(_platformKey)) {
+      return '移动端（$_platformKey）不提供内置 llama 引擎，AI 相关入口已隐藏';
+    }
     if (availableBackends().isEmpty) {
       final script = switch (_platformKey) {
         'windows' => 'scripts/fetch-llama-server.ps1',

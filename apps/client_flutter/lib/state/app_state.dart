@@ -2300,6 +2300,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
     DataRootSource.userChosen => '自定义目录',
     DataRootSource.portableDefault => '便携模式（mdiary.exe 同目录）',
     DataRootSource.appDataFallback => '系统用户目录（exe 目录不可写）',
+    DataRootSource.appSandbox => '应用沙盒目录（Android/iOS）',
     DataRootSource.tempFallback => '系统临时目录（重启后可能被清理）',
     null => '',
   };

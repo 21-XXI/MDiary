@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 /// 数据根目录的来源。
 enum DataRootSource {
@@ -16,6 +17,10 @@ enum DataRootSource {
 
   /// 可执行文件目录不可写时退回 `%APPDATA%\MDiary`。
   appDataFallback,
+
+  /// 移动端（Android/iOS）：应用沙箱里的固定数据目录（`path_provider` 的
+  /// Application Support 目录 + `MDiary`），不提供换目录/多库。
+  appSandbox,
 
   /// 再不可写时退回系统临时目录（重启后可能被清理）。
   tempFallback,
@@ -152,8 +157,14 @@ class AppPaths {
   static String? get fallbackReason => _resolution?.fallbackReason;
 
   /// 可执行文件所在目录；flutter_tester / dart 宿主下为 null。
+  ///
+  /// 移动端（Android/iOS）的「可执行文件目录」是系统只读目录，没有绿色便携版概念，
+  /// 一律返回 null。
   static String? get exeDirectory =>
-      _exeDirectoryOf(Platform.resolvedExecutable);
+      isMobileHost ? null : _exeDirectoryOf(Platform.resolvedExecutable);
+
+  /// 当前是否运行在移动端（Android / iOS）。
+  static bool get isMobileHost => Platform.isAndroid || Platform.isIOS;
 
   /// `mdiary-location.txt` 该放在哪。
   ///
@@ -161,22 +172,51 @@ class AppPaths {
   /// - macOS / Linux：用户可写的应用数据目录 `<platformBase>/MDiary`
   ///   （macOS `~/Library/Application Support/MDiary`，Linux `$XDG_DATA_HOME/MDiary`
   ///   或 `~/.local/share/MDiary`）。AppImage 的程序目录是只读 mount，
-  ///   存在那里会导致「更改数据目录」写记忆文件失败。
+  ///   存在那里会导致「更改数据目录」写记忆文件失败；
+  /// - Android / iOS：不提供换目录（沙箱内固定库），返回 null（无位置指针文件）。
   static String? locationDirectory({
     required Map<String, String> env,
     required String platformKey,
     required String? resolvedExecutable,
   }) {
     if (platformKey == 'windows') return _exeDirectoryOf(resolvedExecutable);
+    if (platformKey == 'android' || platformKey == 'ios') return null;
     return p.join(_platformBase(env, platformKey), dataDirName);
   }
 
+  /// 移动端沙箱根：`getApplicationSupportDirectory()`（Android 为应用私有
+  /// `files` 目录，iOS 为 `Library/Application Support`）。
+  static Future<String> _mobileSandboxBase() async {
+    final dir = await getApplicationSupportDirectory();
+    return dir.path;
+  }
+
+  /// 解析并采用数据根目录。
+  ///
+  /// 桌面端（Windows/macOS/Linux）走既有候选链（`MDIARY_HOME` → 记忆目录 →
+  /// exe 旁 `MDiaryData` → 平台应用数据目录 → 临时目录）；
+  /// 移动端（Android/iOS）只认 `MDIARY_HOME`（测试/调试）→ 应用沙箱
+  /// `<getApplicationSupportDirectory()>/MDiary` → 临时目录，不读位置指针、
+  /// 不看 exe 目录（系统只读）。
   static Future<void> init() async {
     if (_initialized) return;
+    final platformKey = _platformKey();
+    if (platformKey == 'android' || platformKey == 'ios') {
+      locationStore ??= const DataLocationStore(null);
+      final resolved = await resolve(
+        env: Platform.environment,
+        platformKey: platformKey,
+        resolvedExecutable: null,
+        tempDir: Directory.systemTemp.path,
+        sandboxBase: await _mobileSandboxBase(),
+      );
+      adopt(resolved);
+      return;
+    }
     locationStore ??= DataLocationStore.portable();
     final resolved = await resolve(
       env: Platform.environment,
-      platformKey: _platformKey(),
+      platformKey: platformKey,
       resolvedExecutable: Platform.resolvedExecutable,
       tempDir: Directory.systemTemp.path,
       storedLocation: locationStore?.read(),
@@ -333,6 +373,11 @@ class AppPaths {
 
   /// 按优先级探测可写的数据目录。所有参数显式传入，便于在单测里替换环境。
   ///
+  /// - 桌面端：`MDIARY_HOME` → 记忆目录 → exe 旁 `MDiaryData` → 平台数据目录 → 临时目录；
+  /// - 移动端（`platformKey` 为 `android`/`ios`）：`MDIARY_HOME` → `sandboxBase/MDiary`
+  ///   （来源 [DataRootSource.appSandbox]）→ 临时目录；忽略 [storedLocation] 与
+  ///   [resolvedExecutable]（沙箱内固定库，不提供换目录）。
+  ///
   /// [prepare] 默认是「建目录 + 写探针文件」，测试可注入抛异常的版本模拟只读目录。
   static Future<DataRoot> resolve({
     required Map<String, String> env,
@@ -340,16 +385,31 @@ class AppPaths {
     required String tempDir,
     String? resolvedExecutable,
     String? storedLocation,
+    String? sandboxBase,
     Future<void> Function(String path)? prepare,
   }) async {
     final preparePath = prepare ?? AppPaths.prepare;
     final override = (env['MDIARY_HOME'] ?? '').trim();
+    final mobile = platformKey == 'android' || platformKey == 'ios';
     final candidates = <_Candidate>[];
 
     if (override.isNotEmpty) {
       // 用户显式指定就只认它：不静默换目录，否则数据会跑到意想不到的地方。
       candidates.add(
         _Candidate(p.join(override, dataDirName), DataRootSource.envOverride),
+      );
+    } else if (mobile) {
+      final sandbox = (sandboxBase ?? '').trim();
+      if (sandbox.isNotEmpty) {
+        candidates.add(
+          _Candidate(
+            p.join(sandbox, dataDirName),
+            DataRootSource.appSandbox,
+          ),
+        );
+      }
+      candidates.add(
+        _Candidate(p.join(tempDir, dataDirName), DataRootSource.tempFallback),
       );
     } else {
       final remembered = (storedLocation ?? '').trim();
@@ -414,6 +474,8 @@ class AppPaths {
   static String _platformKey() {
     if (Platform.isWindows) return 'windows';
     if (Platform.isMacOS) return 'macos';
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
     return 'linux';
   }
 
@@ -429,13 +491,23 @@ class AppPaths {
   /// 当前平台的默认应用数据目录（Windows `%APPDATA%\MDiary`、macOS
   /// `~/Library/Application Support/MDiary`、Linux `$XDG_DATA_HOME/MDiary`）。
   ///
+  /// 移动端（Android/iOS）的沙箱路径来自 `path_provider`，同步函数拿不到：
+  /// 传了 [sandboxBase] 就拼 `<sandboxBase>/MDiary`，否则只返回目录名 `MDiary`
+  /// 作为诊断提示（启动失败页用）。
+  ///
   /// 只拼路径、不探测不创建：给启动失败诊断页等兜底文案用（[init] 抛错时 [root]
   /// 还没赋值，也能显示出正确的平台路径，不再写死 Windows 的反斜杠路径）。
-  static String platformDataDir({Map<String, String>? env, String? platformKey}) {
-    return p.join(
-      _platformBase(env ?? Platform.environment, platformKey ?? _platformKey()),
-      dataDirName,
-    );
+  static String platformDataDir({
+    Map<String, String>? env,
+    String? platformKey,
+    String? sandboxBase,
+  }) {
+    final key = platformKey ?? _platformKey();
+    if (key == 'android' || key == 'ios') {
+      final base = (sandboxBase ?? '').trim();
+      return base.isEmpty ? dataDirName : p.join(base, dataDirName);
+    }
+    return p.join(_platformBase(env ?? Platform.environment, key), dataDirName);
   }
 
   static String _platformBase(Map<String, String> env, String platformKey) {

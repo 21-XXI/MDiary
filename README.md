@@ -5,7 +5,7 @@
 **本地优先的 Markdown 日记 · 个人知识库 · 内置本地 AI**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#下载与安装)
-[![Version](https://img.shields.io/badge/version-1.0.0.19-green)](https://github.com/21-XXI/MDiary/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0.20-green)](https://github.com/21-XXI/MDiary/releases)
 [![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)](https://flutter.dev)
 
 日记以 **Markdown 明文**保存，本地 SQLite 为唯一真源，附件按内容哈希去重。
@@ -68,7 +68,7 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 
 ## 下载与安装
 
-前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.19）：
+前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.20）：
 
 | 包 | 适合 | 说明 |
 |---|---|---|
@@ -140,7 +140,7 @@ bash scripts/package_macos.sh              # 构建 + 重签名（默认 ad-hoc�
 bash scripts/package_macos.sh --sign "Developer ID Application: 你的名字 (TEAMID)"  # 对外分发：Developer ID 签名（随后 notarytool 公证）
 ```
 
-Android（2026-12-23 起有脚手架；需 JDK 17+ 与 Android SDK / Android Studio，构建环境待装）：
+Android（2026-12-23 起有脚手架，Arch WSL 已打通 debug 构建；需 JDK 17+ 与 Android SDK 36，包名 `com.mdiary.mdiary`，移动端数据在应用沙箱 `path_provider` 目录）：
 
 ```bash
 cd apps/client_flutter

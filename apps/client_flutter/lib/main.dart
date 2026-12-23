@@ -10,6 +10,7 @@ import 'agent/headless.dart';
 import 'app.dart';
 import 'core/app_logger.dart';
 import 'core/app_paths.dart';
+import 'core/platform_keys.dart';
 import 'core/secret_store.dart';
 import 'data/attachment_repository.dart';
 import 'data/attachment_store.dart';
@@ -98,59 +99,68 @@ Future<void> main(List<String> args) async {
     if (autoBackup != null) {
       logger.log('Startup', '已自动备份数据库：$autoBackup');
     }
-    runApp(
-      // 拖拽导入：资源管理器 -> 窗口，文件挂到当前日记上。
-      // desktop_drop 覆盖 Windows/macOS/Linux 三桌面端，移动端无拖拽自然无效。
-      DropTarget(
-        onDragDone: (detail) async {
-          final paths = detail.files
-              .map((file) => file.path)
-              .where((path) => path.isNotEmpty)
-              .toList(growable: false);
-          if (paths.isEmpty) return;
-          final attached = await state.attachDroppedFiles(paths);
-          state.notifyUser(
-            attached == 0 ? '没有可用的文件（超限或被占用）' : '已把 $attached 个文件加到当前日记',
-          );
-        },
-        child: MDiaryApp(state: state),
-      ),
-    );
+    final app = MDiaryApp(state: state);
+    if (isMobilePlatform()) {
+      // 移动端无桌面拖拽：不包 DropTarget，拖拽导入由后续分享接收替代（§11.4）。
+      runApp(app);
+    } else {
+      runApp(
+        // 拖拽导入：资源管理器 -> 窗口，文件挂到当前日记上。
+        // desktop_drop 覆盖 Windows/macOS/Linux 三桌面端。
+        DropTarget(
+          onDragDone: (detail) async {
+            final paths = detail.files
+                .map((file) => file.path)
+                .where((path) => path.isNotEmpty)
+                .toList(growable: false);
+            if (paths.isEmpty) return;
+            final attached = await state.attachDroppedFiles(paths);
+            state.notifyUser(
+              attached == 0 ? '没有可用的文件（超限或被占用）' : '已把 $attached 个文件加到当前日记',
+            );
+          },
+          child: app,
+        ),
+      );
+    }
 
     // v2.0.4：每天第一次启动时后台做「增量索引 + 摘要」；本地模型不可用就跳过。
-    unawaited(
-      Future<void>(() async {
-        await Future<void>.delayed(const Duration(seconds: 5));
-        try {
-          final summarizer = state.ragSummarizer;
-          final job = DailySemanticJob(
-            rag: state.rag.database,
-            entries: entryRepo,
-            tags: tagRepo,
-            summarizer: summarizer,
-          );
-          await runDailyInBackground(
-            job: job,
-            reindex: state.rag.reindex,
-            summarizer: summarizer,
-            log: (message) => logger?.log('RAG', message),
-          );
+    // 移动端隐藏 RAG/蒸馏/日报/档案（§11.3），不启后台任务。
+    if (!isMobilePlatform()) {
+      unawaited(
+        Future<void>(() async {
+          await Future<void>.delayed(const Duration(seconds: 5));
+          try {
+            final summarizer = state.ragSummarizer;
+            final job = DailySemanticJob(
+              rag: state.rag.database,
+              entries: entryRepo,
+              tags: tagRepo,
+              summarizer: summarizer,
+            );
+            await runDailyInBackground(
+              job: job,
+              reindex: state.rag.reindex,
+              summarizer: summarizer,
+              log: (message) => logger?.log('RAG', message),
+            );
 
-          // v2.0.5：补齐日报（空日也写，不依赖模型）。
-          final reportRun = await state.reportJob.runIfDue();
-          logger?.log('RAG', reportRun.toString());
-          for (final error in reportRun.errors.take(3)) {
-            logger?.log('RAG', '  日报失败：$error');
+            // v2.0.5：补齐日报（空日也写，不依赖模型）。
+            final reportRun = await state.reportJob.runIfDue();
+            logger?.log('RAG', reportRun.toString());
+            for (final error in reportRun.errors.take(3)) {
+              logger?.log('RAG', '  日报失败：$error');
+            }
+
+            // v2.0.6：到期时更新灵魂档案（模型不可用则写统计版）。
+            final soulRun = await state.soulJob.runIfDue();
+            logger?.log('RAG', soulRun.toString());
+          } on Object catch (error, stack) {
+            logger?.log('RAG', error, stack);
           }
-
-          // v2.0.6：到期时更新灵魂档案（模型不可用则写统计版）。
-          final soulRun = await state.soulJob.runIfDue();
-          logger?.log('RAG', soulRun.toString());
-        } on Object catch (error, stack) {
-          logger?.log('RAG', error, stack);
-        }
-      }),
-    );
+        }),
+      );
+    }
   } catch (error, stack) {
     // 启动阶段的异常也要落盘，否则用户只能看到「打不开」
     final fallback = logger ?? AppLogger(resolveLogFile(''));
@@ -243,10 +253,18 @@ class _StartupFailureApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mobile = isMobilePlatform();
     final exeDir = AppPaths.exeDirectory;
-    final dataPath = exeDir != null
+    final dataPath = mobile
+        ? (AppPaths.isInitialized
+              ? AppPaths.root.path
+              : AppPaths.platformDataDir())
+        : exeDir != null
         ? p.join(exeDir, AppPaths.portableDirName)
         : AppPaths.platformDataDir();
+    final logPath = AppPaths.isInitialized
+        ? p.join(AppPaths.root.path, 'logs', 'error.log')
+        : p.join(dataPath, 'logs', 'error.log');
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -268,11 +286,16 @@ class _StartupFailureApp extends StatelessWidget {
               const SizedBox(height: 8),
               SelectableText('数据目录：$dataPath'),
               const SizedBox(height: 8),
-              SelectableText('错误日志：$dataPath\\logs\\error.log'),
+              SelectableText('错误日志：$logPath'),
               const SizedBox(height: 12),
-              const Text('可尝试：确认该目录可写、数据库文件未被其他程序占用（例如同时开了两个实例），再重新启动。'),
-              const SizedBox(height: 8),
-              const Text('若所在环境不允许写该目录（沙箱、漫游配置异常等），可设置环境变量 MDIARY_HOME 指向任意可写目录后重启。'),
+              if (mobile)
+                const Text('可尝试：杀掉应用后重新打开；若仍失败，请检查设备存储空间或在系统设置中清除应用数据后重试。')
+              else
+                const Text('可尝试：确认该目录可写、数据库文件未被其他程序占用（例如同时开了两个实例），再重新启动。'),
+              if (!mobile) ...<Widget>[
+                const SizedBox(height: 8),
+                const Text('若所在环境不允许写该目录（沙箱、漫游配置异常等），可设置环境变量 MDIARY_HOME 指向任意可写目录后重启。'),
+              ],
               const SizedBox(height: 16),
               const Text(
                 '技术详情：',

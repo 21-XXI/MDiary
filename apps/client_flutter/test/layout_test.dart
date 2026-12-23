@@ -4,6 +4,7 @@ library;
 import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdiary/app.dart';
@@ -19,6 +20,23 @@ import 'package:sqlite3/open.dart';
 
 /// 布局回归：不同窗口尺寸下不应出现 RenderFlex 溢出。
 /// Flutter 在溢出时会抛 FlutterError，测试里用 takeException 断言即可。
+/// 桌面（Windows）界面测试包装：flutter_test 默认把 defaultTargetPlatform 设成
+/// Android，会让移动端分支（隐藏 RAG/Agent/多库等）生效；这些用例测的是桌面布局，
+/// 统一在测试体内切到 Windows 并在结束前清空（flutter_test 不变式要求）。
+void desktopTestWidgets(
+  String description,
+  WidgetTesterCallback callback, {
+  bool skip = false,
+}) {
+  testWidgets(description, (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await callback(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, skip: skip);
+}
 void main() {
   final dll = _locateSqlite3();
   if (dll != null) {
@@ -74,7 +92,7 @@ void main() {
     const Size(1024, 720), // 常见笔记本
     const Size(1440, 900), // 桌面
   ]) {
-    testWidgets('${size.width.toInt()}x${size.height.toInt()}：首页与编辑器无溢出', (
+    desktopTestWidgets('${size.width.toInt()}x${size.height.toInt()}：首页与编辑器无溢出', (
       tester,
     ) async {
       await pumpAt(tester, size);
@@ -107,7 +125,7 @@ void main() {
     }, skip: skip);
   }
 
-  testWidgets('窗口从宽变窄再变宽，布局可恢复且无溢出', (tester) async {
+  desktopTestWidgets('窗口从宽变窄再变宽，布局可恢复且无溢出', (tester) async {
     await pumpAt(tester, const Size(1440, 900));
     await tester.tap(find.widgetWithText(FilledButton, '新建日记').first);
     await tester.pumpAndSettle();
@@ -127,7 +145,7 @@ void main() {
     }
   }, skip: skip);
 
-  testWidgets('超长标题（500 字）与超长单词不撑破布局', (tester) async {
+  desktopTestWidgets('超长标题（500 字）与超长单词不撑破布局', (tester) async {
     await pumpAt(tester, const Size(800, 600));
 
     final longTitle = '超长标题' * 125; // 500 字
@@ -154,7 +172,7 @@ void main() {
     }
   }, skip: skip);
 
-  testWidgets('左栏三级导航常驻：1/2/3 竖排且有可用高度，Agent 在右栏', (tester) async {
+  desktopTestWidgets('左栏三级导航常驻：1/2/3 竖排且有可用高度，Agent 在右栏', (tester) async {
     await pumpAt(tester, const Size(1280, 820));
     await tester.tap(find.widgetWithText(FilledButton, '新建日记').first);
     await tester.pumpAndSettle();

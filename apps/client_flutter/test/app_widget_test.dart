@@ -29,6 +29,23 @@ import 'package:sqlite3/open.dart';
 
 /// 界面级 widget 测试（无头）：自动保存、预览切换、快捷键、搜索。
 /// 与 data_layer_test 一样需要 sqlite3.dll，缺失时整组跳过。
+/// 桌面（Windows）界面测试包装：flutter_test 默认把 defaultTargetPlatform 设成
+/// Android，会让移动端分支（隐藏 RAG/Agent/多库等）生效；这些用例测的是桌面布局，
+/// 统一在测试体内切到 Windows 并在结束前清空（flutter_test 不变式要求）。
+void desktopTestWidgets(
+  String description,
+  WidgetTesterCallback callback, {
+  bool skip = false,
+}) {
+  testWidgets(description, (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await callback(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, skip: skip);
+}
 void main() {
   final dll = _locateSqlite3();
   if (dll != null) {
@@ -108,7 +125,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('新建 -> 输入 -> 800ms 后自动落库', (tester) async {
+  desktopTestWidgets('新建 -> 输入 -> 800ms 后自动落库', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
 
@@ -135,7 +152,7 @@ void main() {
     expect(saved.rev, greaterThan(1));
   }, skip: skipWidgetTests);
 
-  testWidgets('关窗请求会强制落库（最后 0.8s 输入不丢）', (tester) async {
+  desktopTestWidgets('关窗请求会强制落库（最后 0.8s 输入不丢）', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(find.byKey(const Key('editor-title')), '关窗前输入');
@@ -155,7 +172,7 @@ void main() {
     expect(saved.bodyMd, '还没到 800ms');
   }, skip: skipWidgetTests);
 
-  testWidgets('切换预览后渲染 Markdown', (tester) async {
+  desktopTestWidgets('切换预览后渲染 Markdown', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(
@@ -172,7 +189,7 @@ void main() {
     expect(find.textContaining('粗体'), findsWidgets);
   }, skip: skipWidgetTests);
 
-  testWidgets('Ctrl+N 遵循一天一个主文件', (tester) async {
+  desktopTestWidgets('Ctrl+N 遵循一天一个主文件', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(find.byKey(const Key('editor-body')), '第一篇的内容');
@@ -190,7 +207,7 @@ void main() {
     expect(state.selected?.bodyMd, contains('第一篇的内容'));
   }, skip: skipWidgetTests);
 
-  testWidgets('macOS：⌘N 新建日记，搜索框提示显示 ⌘F', (tester) async {
+  desktopTestWidgets('macOS：⌘N 新建日记，搜索框提示显示 ⌘F', (tester) async {
     // 必须在测试体结束前清空（flutter_test 不变式检查早于 tearDown）。
     debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     try {
@@ -214,7 +231,7 @@ void main() {
     }
   }, skip: skipWidgetTests);
 
-  testWidgets('搜索按中文子串过滤，清空后恢复', (tester) async {
+  desktopTestWidgets('搜索按中文子串过滤，清空后恢复', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(find.byKey(const Key('editor-body')), '龙井村喝茶');
@@ -239,7 +256,7 @@ void main() {
     expect(state.entries.length, 1);
   }, skip: skipWidgetTests);
 
-  testWidgets('空主笔记在切换条目时不再被清理（导览允许全空）', (tester) async {
+  desktopTestWidgets('空主笔记在切换条目时不再被清理（导览允许全空）', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(find.byKey(const Key('editor-body')), '有内容的日记');
@@ -268,7 +285,7 @@ void main() {
     expect(state.entryRepo.findById(firstId), isNotNull);
   }, skip: skipWidgetTests);
 
-  testWidgets('超过上限的附件被拒绝，且不写库', (tester) async {
+  desktopTestWidgets('超过上限的附件被拒绝，且不写库', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     // 用 1 KB 上限的 store 验证「超限」分支，避免真的分配 100 MB
@@ -296,7 +313,7 @@ void main() {
     expect(find.textContaining('添加附件失败'), findsOneWidget);
   }, skip: skipWidgetTests);
 
-  testWidgets('10,000 字长文：保存、重载与预览均正常', (tester) async {
+  desktopTestWidgets('10,000 字长文：保存、重载与预览均正常', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     final longBody = List<String>.generate(
@@ -321,7 +338,7 @@ void main() {
     expect(tester.takeException(), isNull);
   }, skip: skipWidgetTests);
 
-  testWidgets('工具栏导出按钮生成 .md 文件', (tester) async {
+  desktopTestWidgets('工具栏导出按钮生成 .md 文件', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.enterText(find.byKey(const Key('editor-title')), '导出一篇');
@@ -339,7 +356,7 @@ void main() {
     expect(files.first.readAsStringSync(), contains('导出一篇'));
   }, skip: skipWidgetTests);
 
-  testWidgets('插入附件：写库、落盘并插入正文引用', (tester) async {
+  desktopTestWidgets('插入附件：写库、落盘并插入正文引用', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     nextPickedFile = PickedFile(name: 'shot.png', bytes: _tinyPng);
@@ -359,7 +376,7 @@ void main() {
     expect(archiveFiles.length, 1, reason: '附件应按内容哈希落盘');
   }, skip: skipWidgetTests);
 
-  testWidgets('设置页整库导出 + 从目录导入', (tester) async {
+  desktopTestWidgets('设置页整库导出 + 从目录导入', (tester) async {
     tester.view.physicalSize = const Size(1280, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -420,7 +437,7 @@ void main() {
     await tester.pumpAndSettle();
   }, skip: skipWidgetTests);
 
-  testWidgets('1000 篇时搜索结果列表惰性构建（首屏只建可见项）', (tester) async {
+  desktopTestWidgets('1000 篇时搜索结果列表惰性构建（首屏只建可见项）', (tester) async {
     db.raw.execute('BEGIN');
     for (var i = 0; i < 1000; i++) {
       state.entryRepo.create(
@@ -456,7 +473,7 @@ void main() {
     expect(tiles, lessThan(60), reason: '列表应惰性构建，而不是一次渲染全部 1000 条');
   }, skip: skipWidgetTests);
 
-  testWidgets('默认数据目录不可写时，首页常驻提示改用的目录', (tester) async {
+  desktopTestWidgets('默认数据目录不可写时，首页常驻提示改用的目录', (tester) async {
     final noticeState = AppState(
       db: db,
       entryRepo: state.entryRepo,
@@ -489,7 +506,7 @@ void main() {
     expect(button.right, lessThanOrEqualTo(tester.view.physicalSize.width));
   }, skip: skipWidgetTests);
 
-  testWidgets('设置页展示当前库与库操作入口', (tester) async {
+  desktopTestWidgets('设置页展示当前库与库操作入口', (tester) async {
     tester.view.physicalSize = const Size(1280, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -513,7 +530,54 @@ void main() {
     }
     expect(find.text(state.libraryPath), findsWidgets, reason: '要显示当前库路径');
   }, skip: skipWidgetTests);
-  testWidgets('左侧日历：切到上个月点 15 号，新建那天的日记', (tester) async {
+
+  desktopTestWidgets('Android：首页与设置页隐藏 RAG/Agent/多库/模型/快捷键等桌面入口，星图保留', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(MDiaryApp(state: state));
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('RAG（问答 / 日报 / 档案）'), findsNothing);
+      expect(find.byTooltip('展开 Agent 栏'), findsNothing);
+      expect(find.byKey(const Key('assistant-pane')), findsNothing);
+      expect(find.byTooltip('星图'), findsOneWidget, reason: '星图按 §11.3 保留');
+      expect(find.byTooltip('设置'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('设置'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+
+      // 顶部区域直接可见的桌面项：模型 / 隐私与云端 / 多库操作都不应出现。
+      for (final hidden in <String>['模型', '隐私与云端', '切换 / 新建库', '导入新库', '合并库']) {
+        expect(find.text(hidden), findsNothing, reason: '移动端不应出现「$hidden」');
+      }
+      expect(find.text('当前库'), findsOneWidget);
+      expect(find.text(state.libraryPath), findsWidgets);
+
+      // 滚到底：快捷键/检查更新也隐藏，程序数据目录仍展示（来源为沙箱或测试路径）。
+      final scrollable = find
+          .descendant(
+            of: find.byType(SettingsPage),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.drag(scrollable, const Offset(0, -4000));
+      await tester.pumpAndSettle();
+      expect(find.text('快捷键'), findsNothing);
+      expect(find.textContaining('检查更新'), findsNothing);
+      expect(find.text('程序数据目录'), findsOneWidget);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, skip: skipWidgetTests);
+
+  desktopTestWidgets('左侧日历：切到上个月点 15 号，新建那天的日记', (tester) async {
     await pumpApp(tester);
     final calendar = find.byType(MonthCalendar);
     expect(calendar, findsOneWidget);
@@ -535,7 +599,7 @@ void main() {
     expect(state.selectedDate, DateTime(month.year, month.month, 15));
   }, skip: skipWidgetTests);
 
-  testWidgets('左侧日历：那天已有日记时再次点开不会重复新建', (tester) async {
+  desktopTestWidgets('左侧日历：那天已有日记时再次点开不会重复新建', (tester) async {
     await pumpApp(tester);
     final calendar = find.byType(MonthCalendar);
 
@@ -587,7 +651,7 @@ void main() {
     expect(state.calendarMonth, DateTime(month.year, month.month));
   }, skip: skipWidgetTests);
 
-  testWidgets('标签：编辑器里添加后列表与搜索都能看到', (tester) async {
+  desktopTestWidgets('标签：编辑器里添加后列表与搜索都能看到', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
 
@@ -610,7 +674,7 @@ void main() {
     expect(state.entries, hasLength(1));
   }, skip: skipWidgetTests);
 
-  testWidgets('星图：展示日记与共用附件，点日记星回到编辑器', (tester) async {
+  desktopTestWidgets('星图：展示日记与共用附件，点日记星回到编辑器', (tester) async {
     StarMapPage.disableAnimations = true;
     addTearDown(() => StarMapPage.disableAnimations = false);
     final first = state.entryRepo.create(
@@ -670,7 +734,7 @@ void main() {
     expect(state.selected?.id, star.entry!.id);
   }, skip: skipWidgetTests);
 
-  testWidgets('星图：切换全部/年/月/周不报错', (tester) async {
+  desktopTestWidgets('星图：切换全部/年/月/周不报错', (tester) async {
     StarMapPage.disableAnimations = true;
     addTearDown(() => StarMapPage.disableAnimations = false);
     await state.createEntry(date: DateTime(2026, 11, 1));
@@ -685,7 +749,7 @@ void main() {
     }
   }, skip: skipWidgetTests);
 
-  testWidgets('外部文字插入编辑器光标处', (tester) async {
+  desktopTestWidgets('外部文字插入编辑器光标处', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     final body = find.byType(EditableText).last;

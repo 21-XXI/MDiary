@@ -173,43 +173,46 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     ),
                   Expanded(child: _buildContentPane(context, state)),
                   // Agent 是右侧独立一栏（可折叠）；收起时右缘细栏保留入口。
-                  if (_showAssistant) ...<Widget>[
-                    if (state.editorZen)
-                      const VerticalDivider(width: 0)
-                    else
-                      _PaneGrip(
-                        onDrag: (dx) => setState(() {
-                          _assistantWidth =
-                              (_assistantWidth ??
-                                  _assistantPaneWidth(context)) -
-                              dx;
-                        }),
-                        onEnd: () => _savePaneWidth(
-                          'pane_assistant_width',
-                          _assistantWidth,
+                  // 移动端隐藏 RAG / agent（§11.3），右栏整块不出现。
+                  if (!isMobilePlatform()) ...<Widget>[
+                    if (_showAssistant) ...<Widget>[
+                      if (state.editorZen)
+                        const VerticalDivider(width: 0)
+                      else
+                        _PaneGrip(
+                          onDrag: (dx) => setState(() {
+                            _assistantWidth =
+                                (_assistantWidth ??
+                                    _assistantPaneWidth(context)) -
+                                dx;
+                          }),
+                          onEnd: () => _savePaneWidth(
+                            'pane_assistant_width',
+                            _assistantWidth,
+                          ),
                         ),
+                      SizedBox(
+                        key: const Key('assistant-pane'),
+                        width: state.editorZen ? 0 : _assistantPaneWidth(context),
+                        child: state.editorZen
+                            ? null
+                            : AssistantPanel(
+                                onClose: () =>
+                                    setState(() => _showAssistant = false),
+                              ),
                       ),
-                    SizedBox(
-                      key: const Key('assistant-pane'),
-                      width: state.editorZen ? 0 : _assistantPaneWidth(context),
-                      child: state.editorZen
-                          ? null
-                          : AssistantPanel(
-                              onClose: () =>
-                                  setState(() => _showAssistant = false),
-                            ),
-                    ),
-                  ] else ...<Widget>[
-                    VerticalDivider(width: state.editorZen ? 0 : 1),
-                    SizedBox(
-                      width: state.editorZen ? 0 : 36,
-                      child: state.editorZen
-                          ? null
-                          : _AgentRail(
-                              onOpen: () =>
-                                  setState(() => _showAssistant = true),
-                            ),
-                    ),
+                    ] else ...<Widget>[
+                      VerticalDivider(width: state.editorZen ? 0 : 1),
+                      SizedBox(
+                        width: state.editorZen ? 0 : 36,
+                        child: state.editorZen
+                            ? null
+                            : _AgentRail(
+                                onOpen: () =>
+                                    setState(() => _showAssistant = true),
+                              ),
+                      ),
+                    ],
                   ],
                 ],
               ),
@@ -354,11 +357,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 onPressed: _openStarMap,
                 icon: const Icon(Icons.hub_outlined),
               ),
-              _HeaderIconButton(
-                tooltip: 'RAG（问答 / 日报 / 档案）',
-                onPressed: _openRag,
-                icon: const Icon(Icons.auto_awesome_outlined),
-              ),
+              if (!isMobilePlatform())
+                _HeaderIconButton(
+                  tooltip: 'RAG（问答 / 日报 / 档案）',
+                  onPressed: _openRag,
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                ),
               _HeaderIconButton(
                 tooltip: '设置',
                 onPressed: () => _openPage(const SettingsPage()),
@@ -858,10 +862,11 @@ class _DataRootNoticeBar extends StatelessWidget {
                 ),
               ),
             ),
-            TextButton(
-              onPressed: () => state.openInSystem(state.dataRootPath),
-              child: const Text('打开目录'),
-            ),
+            if (!isMobilePlatform())
+              TextButton(
+                onPressed: () => state.openInSystem(state.dataRootPath),
+                child: const Text('打开目录'),
+              ),
           ],
         ),
       ),

@@ -4,6 +4,7 @@ library;
 import 'dart:ffi' hide Size;
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdiary/app.dart';
@@ -25,6 +26,23 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart';
 
 /// 2.0.7：RAG 独立界面（问答检索 / 日报 / 档案）。
+/// 桌面（Windows）界面测试包装：flutter_test 默认把 defaultTargetPlatform 设成
+/// Android，会让移动端分支（隐藏 RAG/Agent/多库等）生效；这些用例测的是桌面布局，
+/// 统一在测试体内切到 Windows 并在结束前清空（flutter_test 不变式要求）。
+void desktopTestWidgets(
+  String description,
+  WidgetTesterCallback callback, {
+  bool skip = false,
+}) {
+  testWidgets(description, (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      await callback(tester);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  }, skip: skip);
+}
 void main() {
   final dll = _locateSqlite3();
   if (dll != null) {
@@ -98,7 +116,7 @@ void main() {
     await state.reindexRag();
   }
 
-  testWidgets('导航栏进入 RAG：三个页签、发送后自动检索、点来源回主界面', (tester) async {
+  desktopTestWidgets('导航栏进入 RAG：三个页签、发送后自动检索、点来源回主界面', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -128,7 +146,7 @@ void main() {
     expect(state.selected?.title, '杭州');
   }, skip: skip);
 
-  testWidgets('问答页：直接对话（先检索后回答）、多轮追问、新对话', (tester) async {
+  desktopTestWidgets('问答页：直接对话（先检索后回答）、多轮追问、新对话', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -168,7 +186,7 @@ void main() {
     expect(find.byType(ActionChip), findsNothing);
   }, skip: skip);
 
-  testWidgets('蒸馏页：开关 + 立即蒸馏 + 列表', (tester) async {
+  desktopTestWidgets('蒸馏页：开关 + 立即蒸馏 + 列表', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -200,7 +218,7 @@ void main() {
     expect(find.textContaining('已保存并切换为当前角色'), findsOneWidget);
   }, skip: skip);
 
-  testWidgets('日报页：补全后能看到日报并渲染内容', (tester) async {
+  desktopTestWidgets('日报页：补全后能看到日报并渲染内容', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -221,7 +239,7 @@ void main() {
     expect(find.textContaining('日报'), findsWidgets);
   }, skip: skip);
 
-  testWidgets('档案页：生成后展示 soul 内容', (tester) async {
+  desktopTestWidgets('档案页：生成后展示 soul 内容', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);

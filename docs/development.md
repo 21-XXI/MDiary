@@ -220,6 +220,23 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
     还原；`android/gradle.properties` / `settings.gradle.kts` 的改动已入库。
   - 已知告警（未处理）：Arch Flutter 3.50.3 对 Gradle 9.3.1 发「support … will soon be dropped，至少升到 9.5.0」
     的警告（不影响当前构建）；后续升级 Gradle 时再复验。
+- 移动端平台回落层（2026-12-23 落地，§11.2/§11.3）：
+  - `platform_keys.dart`：`hostPlatformKey` 补 `android` / `ios`（不再把移动端归为 `linux`）；新增
+    `isMobilePlatform` / `isDesktopPlatform`（走 `defaultTargetPlatform`，单测可切平台）。
+  - `app_paths.dart`：移动端数据根 = `path_provider` 的 `getApplicationSupportDirectory()` 沙箱下的 `MDiary`
+    （来源新增 `DataRootSource.appSandbox`，`app_state.dataRootSourceLabel` 显示「应用沙盒目录（Android/iOS）」）；
+    移动端忽略位置记忆 `mdiary-location.txt` 与 exe 目录（系统只读），不提供换目录/多库；`locationDirectory`
+    返回 null；只有沙箱不可写才退临时目录；`MDIARY_HOME` 仍最高优先（调试/测试）。桌面端候选链不变。
+    `pubspec.yaml` 新增直接依赖 `path_provider: ^2.1.7`（此前只是传递依赖）。
+  - 入口隐藏（§11.3）：首页隐藏 RAG 按钮与右侧 Agent 栏（`main.dart` 移动端不再包 `DropTarget`）；启动时
+    移动端不启 RAG 日常后台任务（增量索引 / 日报 / 灵魂档案）；设置页隐藏「模型」「隐私与云端」「切换 / 新建库」
+    「导入新库」「合并库」「快捷键」与「在资源管理器中打开」按钮（附件缓存菜单只留清空）；自更新仅 Windows
+    原本已隐藏；启动失败页按移动端给出提示与 `p.join` 日志路径。星图保留；`ClipboardImage.read` 移动端返回 null（既有）。
+  - 内置 llama 引擎：`llamaEngineSupportedOnPlatform('android'|'ios') == false`，`preflight` 直接返回
+    「移动端（android/ios）不提供内置 llama 引擎…」；`llamaBackendChainLabel/PlatformNote` 补移动端文案。
+  - `secretStorageLabel` 补 `android` → `Android Keystore`、`ios` → `iOS 钥匙串（Keychain）`。
+  - 未做/待真机：响应式三档断点与触摸交互、`AppPaths` 沙箱真实读写/Keystore 往返、相册/拍照/SAF 导出/分享接收、
+    Android 字体候选按平台细分（当前仍显示桌面候选，缺失时回落系统字体）。
 - release 签名：`android/app/build.gradle.kts` 的 release 暂时沿用 debug 签名（能出可安装包），
   正式分发的 keystore + `key.properties` 待做；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。
 - 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET` 权限、包名/版本继承、
