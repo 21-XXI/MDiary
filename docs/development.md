@@ -111,8 +111,19 @@ bash scripts/package_linux.sh --smoke         # 出包后试跑 10 秒（WSLg/X1
 flutter pub get
 flutter run -d macos                  # 调试
 flutter build macos --release         # 产物 build/macos/Build/Products/Release/MDiary.app
-bash scripts/fetch-llama-server-macos.sh --dest "$HOME/Library/Application Support/MDiary/llama"
+bash scripts/fetch-llama-server-macos.sh   # 下载 llama-server 到 dist/llama-macos（打包时随 .app 带进 Contents/MacOS/llama/）
+bash scripts/package_macos.sh         # 一键出包：build → 放 llama → 重签名（默认 ad-hoc）→ dist/*.zip 与 *.dmg + SHA256
+bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外分发用 Developer ID（hardened runtime + 时间戳）
 ```
+
+- 出包脚本 `scripts/package_macos.sh`：`--skip-build` / `--skip-pub-get` / `--no-llama` / `--llama-dir DIR` /
+  `--no-dmg` / `--sign IDENTITY`（默认 `$MDIARY_SIGN_IDENTITY` 或 `-` 即 ad-hoc）。流程：`ditto` 复制
+  `MDiary.app` 到 `build/macos/package/<名字>/` → 把 `dist/llama-macos/bin/{metal,cpu}` 拷到
+  `MDiary.app/Contents/MacOS/llama/bin/<后端>`（与 `resolveLlamaPaths` 约定一致，模型不随包）→ 去隔离属性 →
+  `codesign --force --deep` 重签（加过文件原签名即失效）→ `ditto -c -k` 出 zip → `hdiutil` 出 dmg（含
+  `/Applications` 快捷方式）→ 校验和追加到 `dist/SHA256SUMS.txt`。非 Darwin 直接报错退出（Linux/Windows
+  只能 `bash -n` 检查语法）。ad-hoc 包拷到别的 Mac 需右键打开或去 `com.apple.quarantine`；Developer ID 包需
+  手动 `xcrun notarytool submit --wait` + `xcrun stapler staple`。
 
 - 脚手架：`macos/` 由 `flutter create --platforms=macos` 模板而来，已定制：产品名 `MDiary`、
   Bundle ID `com.mdiary.mdiary`、部署目标 macOS 12.0、窗口默认 1280×820 / 最小 720×520 并居中
