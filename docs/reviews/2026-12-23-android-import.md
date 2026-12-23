@@ -67,7 +67,22 @@
 
 - Windows：`flutter analyze` 0 issue；`pwsh -NoProfile -File scripts/verify.ps1 -Local`（bump 后）全量
   **726 测试通过**（基线 724 + 新增 2：mobile_files +1、mobile_export +1）。
-- Arch：待同步后回填。
+- Arch（2026-12-23 回填，提交 `17f4e74` 同步后）：
+  - 平台中立测试 **29 通过**（mobile_files 4 + touch_features 7 + mobile_platform 6 +
+    platform_branches 4 + android_scaffold 5 + macos_menu_xib 3，日志 `/tmp/arch_test7.log`）；
+    `flutter analyze` 72 条既有 SDK deprecation info（0 error / 0 warning，`/tmp/arch_analyze7.log`）。
+  - `bash scripts/package_android.sh`（默认 release APK + AAB，无 `android/key.properties`
+    回退 debug 签名）成功（`/tmp/package_android7.log`），Kotlin 新通道逻辑随 release 构建编译通过：
+    - `dist/MDiary-1.0.0-android.apk` **69,254,218 字节**（66.0 MB），sha256
+      `cde1ac8e8dfbbda8754e133844801fe3d1d95cade7bd3f201744df673a4c3c37`；
+    - `dist/MDiary-1.0.0-android.aab` **65,563,778 字节**（62.5 MB），sha256
+      `97d220c50b2dc40c48d2acbe88a9858349d059ed657b7e0d8977c10aa19bb929`；
+    - `apksigner verify --verbose --print-certs`：Verifies，Signer #1
+      `C=US, O=Android, CN=Android Debug`（SHA-256 `8eff7b4e...6ba16d`，回退签名符合预期）；
+    - `aapt2 dump badging`：`com.mdiary.mdiary`、versionCode **24** / versionName **1.0.0**、
+      compileSdk/targetSdk 36、`INTERNET`/`USE_BIOMETRIC`/`USE_FINGERPRINT` 权限、label `MDiary`。
+  - 产物 `dist/` 留在 Arch（不在 Windows 仓库）；`pubspec.lock` 已还原，Arch `git status -s` 干净。
+  - 未实跑：原生 `importDirectory` 在真机 SAF 上的目录遍历/拷贝与导入结果（仅编译与静态守卫覆盖）。
 
 ## 回滚
 
