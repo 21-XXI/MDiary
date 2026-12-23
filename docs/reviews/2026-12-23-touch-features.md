@@ -97,8 +97,13 @@
 
 - Windows：`flutter analyze` 0 issue；定向 `flutter test test/touch_features_test.dart test/touch_ui_test.dart`
   18 通过；bump 后 `pwsh -NoProfile -File scripts/verify.ps1 -Local` → analyze 0 issue，**全量测试 712 通过**。
-- Arch 同步后：平台中立测试（含 `touch_features_test`、`android_scaffold_test`）与
-  `flutter build apk --debug --no-tree-shake-icons` 重新构建结果见同步记录。
+- Arch 同步后（2026-12-23 回填）：平台中立测试 24 通过（touch_features 7 + mobile_platform 6 +
+  platform_branches 4 + android_scaffold 4 + macos_menu_xib 3）；`flutter analyze` 71 条既有 SDK
+  deprecation info（0 error，含 touch_ui_test 同类 1 条）；`flutter build apk --debug
+  --no-tree-shake-icons` 145.1s 成功，`app-debug.apk` 170,573,128 字节（sha256
+  `17fb4ddfc183823fb7a9175f421c259c3c083e0e295aac549e78422b6a510c56`，versionCode 22 / versionName
+  1.0.0）；aapt2 校验 MAIN 包名、`INTERNET` + `USE_BIOMETRIC` + `USE_FINGERPRINT` 权限、
+  `ACTION_SEND` / `ACTION_SEND_MULTIPLE` 分享目标与 `MainActivity`；`pubspec.lock` 已还原，`git status` 干净。
 
 ## 回滚
 
