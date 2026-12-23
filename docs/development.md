@@ -249,14 +249,43 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
   - 测试：新增 `test/responsive_test.dart`（5 测：纯函数边界与列宽 2 测 + 360x720 紧凑 / 800x700 中等 /
     1280x820 扩展 3 个 widget 用例，覆盖抽屉、列表↔编辑切换、系统返回键、无溢出）；`ai_assistant_test.dart`
     桌面用例显式设 1280x820 视口（flutter_test 默认 800x600 属中等档，无 Agent 栏）。
+- 触屏首发四项（2026-12-23 落地，§11.4）：
+  - 分享接收：新增 `lib/core/share_receiver.dart`（`SharedContent.fromMap`；`MobileShareChannel` 走
+    `MethodChannel('mdiary/share')`，冷启动 `getInitialShare` / 热启动 `onShare`）；`app.dart` 改为
+    `StatefulWidget`，启动监听并 `importSharedContent` 把文本段落 + 附件 `markdownLink` 追加进今天的日记；
+    `MainActivity.kt` 改继承 `FlutterFragmentActivity` + 通道实现，接 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`，
+    `content://` 流拷贝到 `cacheDir/incoming_share`（≤100MB）后回传本地路径；Manifest 加分享 intent-filter 与
+    `USE_BIOMETRIC`。
+  - 拍照直入今日：`pubspec.yaml` 新增 `image_picker ^1.2.4`；`lib/core/camera_capture.dart` 封装系统相机
+    （`maxWidth 2560` / `imageQuality 88`）；`AppState.capturePhoto` 按 `照片-YYYYMMDD-HHMMSS.ext` 命名并走
+    `attachBytes`；移动端编辑器底部工具栏与附件菜单均提供「拍照」入口。
+  - 列表手势与移动工具栏：移动端列表 `Dismissible` 右滑置顶 / 左滑进回收站（`confirmDismiss` 执行动作后
+    返回 false 让列表按新状态重建）；长按进入多选（`entry-selection-bar`：全选 / 批量打标签 / 批量导出到目录
+    `exportEntriesToDirectory`）；`PopScope` 先退多选再退编辑页；`EntryListTile` 增 `selecting/checked/onLongPress`；
+    `entry_editor_page.dart` 移动端隐藏桌面大图标，改为底部 48 高横向滚动工具栏（撤销/重做/符号/表情/附件菜单/
+    拍照/任务/历史），位于 `Column` 底部随 `adjustResize` 吸键盘上方；子笔记同样支持底部栏。
+  - 应用锁（门锁，不加密库文件；SQLCipher 留 v1.1）：`lib/core/app_lock.dart`（16 字节随机盐 +
+    sha256(`$salt:$password`) + 定长比较）；`lib/core/biometric_lock.dart`（`local_auth`，
+    `biometricOnly:false` 可回退设备锁屏凭据）；`settings_page.dart` 新增「安全」分组 `_AppLockCard`
+    （移动端生物识别启用/关闭，桌面端密码设置/修改；关闭/修改需再验证）；`app_lock_gate.dart` 门锁页
+    （冷启动与后台 `paused/hidden` 重锁，移动端回到前台自动重试生物识别，桌面端密码解锁）；
+    `AppState` 用 `app_meta` 存 `app_lock_enabled/salt/hash`。Android 侧 `MainActivity` 继承
+    `FlutterFragmentActivity`、`styles.xml` 与 `values-night/styles.xml` 的 `LaunchTheme` 改
+    `Theme.AppCompat.DayNight.NoActionBar`、`build.gradle.kts` 显式 `androidx.appcompat:appcompat:1.7.1`。
+  - 测试：新增平台中立 `test/touch_features_test.dart`（7 测：锁哈希 2、SharedContent 2、
+    MobileShareChannel 3）；`test/touch_ui_test.dart`（11 测：状态层 4、应用锁界面 3、移动触屏 4）；
+    `android_scaffold_test.dart` 扩分享/生物识别/主题守卫；`zen_mode_test.dart` 桌面用例补
+    `TargetPlatform.windows` 包装（`flutter_test` 默认 platform 为 android，会走新的移动布局）。
+  - 未验证：真机分享目标、相机/相册、指纹面容与设备凭据、软键盘遮挡与手势实测待真机。
 - release 签名：`android/app/build.gradle.kts` 的 release 暂时沿用 debug 签名（能出可安装包），
   正式分发的 keystore + `key.properties` 待做；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。
-- 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET` 权限、包名/版本继承、
+- 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET`/`USE_BIOMETRIC` 权限、
+  包名/版本继承、分享 intent-filter、`FlutterFragmentActivity` + `mdiary/share` 通道、AppCompat 主题、
   AGP 9.1.1 与 `-Xmx4G` jvmargs、wrapper 入库与 `.metadata` 五平台条目（`flutter create` 曾覆盖 `.metadata`
   只剩 root+android，已手动补回）。
 - 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档真机触控实测、触摸交互、SAF 导出/分享接收、
-  触屏首发四项（§11.4）都还没开始；release 签名与 release/AAB 构建待做；见 `docs/project.md` §11.3/§11.4 与
-  §12.3 队列。
+  触屏首发四项（§11.4）真机表现（单测与 Android 编译已过）；release 签名与 release/AAB 构建待做；见
+  `docs/project.md` §11.3/§11.4 与 §12.3 队列。
 
 ### Linux API Key 存储（libsecret / gnome-keyring）
 

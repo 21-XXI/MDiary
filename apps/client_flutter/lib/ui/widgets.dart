@@ -15,6 +15,9 @@ class EntryListTile extends StatelessWidget {
     this.attachmentCount = 0,
     this.tags = const <String>[],
     this.onMenu,
+    this.onLongPress,
+    this.selecting = false,
+    this.checked = false,
     this.query = '',
     this.previewNoteName,
     this.previewNoteText,
@@ -23,6 +26,11 @@ class EntryListTile extends StatelessWidget {
   final Entry entry;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  /// 移动端多选模式：显示勾选框、点击切换勾选。
+  final bool selecting;
+  final bool checked;
   final int attachmentCount;
 
   /// 日记标签（只展示前两个，避免把列表项撑高）。
@@ -49,11 +57,12 @@ class EntryListTile extends StatelessWidget {
         : entry.title.trim();
     final preview = _previewOf(previewNoteText ?? entry.bodyMd, query: query);
     return Material(
-      color: selected
+      color: (selected || checked)
           ? scheme.primaryContainer.withValues(alpha: 0.55)
           : Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
           child: Column(
@@ -61,6 +70,22 @@ class EntryListTile extends StatelessWidget {
             children: <Widget>[
               Row(
                 children: <Widget>[
+                  if (selecting)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Checkbox(
+                          key: ValueKey<String>('entry-check-${entry.id}'),
+                          value: checked,
+                          onChanged: (_) => onTap(),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ),
+                    ),
                   if (entry.pinned)
                     Padding(
                       padding: const EdgeInsets.only(right: 4),

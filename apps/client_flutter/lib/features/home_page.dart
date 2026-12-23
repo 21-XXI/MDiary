@@ -40,6 +40,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 紧凑单栏（<600dp）下是否处于编辑器页；false = 列表页。
   bool _compactEditorOpen = false;
 
+  /// 移动端列表多选（长按进入）勾选的日记 id；空集 = 不在多选模式。
+  final Set<String> _checkedEntryIds = <String>{};
+
   /// Agent 助手从右侧独立一栏展开（可折叠）；收起时右缘留一条细栏做入口。
   bool _showAssistant = false;
 
@@ -150,11 +153,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final medium = layout == LayoutWidth.medium;
     final compactEditorVisible =
         compact && _compactEditorOpen && state.selected != null;
-    // 单栏编辑页拦截系统返回键（Android）：先回列表，而不是直接退出应用。
+    final selectingEntries = isMobilePlatform() && _checkedEntryIds.isNotEmpty;
+    // 单栏编辑页/多选态拦截系统返回键（Android）：先退多选或回列表，不直接退出应用。
     return PopScope(
-      canPop: !compactEditorVisible,
+      canPop: !compactEditorVisible && !selectingEntries,
       onPopInvokedWithResult: (didPop, result) {
-        if (didPop || !compactEditorVisible) return;
+        if (didPop) return;
+        if (selectingEntries) {
+          setState(() => _checkedEntryIds.clear());
+          return;
+        }
+        if (!compactEditorVisible) return;
         unawaited(state.flushNow());
         setState(() {
           _compactEditorOpen = false;
@@ -801,7 +810,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       items.add(_ListItem.entry(entry));
     }
-    return ListView.builder(
+    final gestureMode = isMobilePlatform();
+    final selecting = gestureMode && _checkedEntryIds.isNotEmpty;
+    final list = ListView.builder(
       padding: const EdgeInsets.only(bottom: 12),
       itemCount: items.length,
       itemBuilder: (context, index) {
@@ -814,9 +825,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         final noteHit = state.query.trim().isEmpty
             ? null
             : state.searchNoteHit(entry, state.query);
-        return EntryListTile(
+        final checked = _checkedEntryIds.contains(entry.id);
+        final tile = EntryListTile(
           entry: entry,
           selected: state.selected?.id == entry.id,
+          selecting: selecting,
+          checked: checked,
           attachmentCount: state.attachmentCountOf(entry.id),
           tags: state.tagsOf(entry.id),
           query: state.query,
@@ -824,7 +838,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           previewNoteText: noteHit == null
               ? null
               : state.attachmentText(noteHit),
+          onLongPress: gestureMode
+              ? () {
+                  HapticFeedback.selectionClick();
+                  if (selecting) {
+                    _toggleChecked(entry.id);
+                  } else {
+                    _enterSelection(entry.id);
+                  }
+                }
+              : null,
           onTap: () {
+            if (selecting) {
+              _toggleChecked(entry.id);
+              return;
+            }
             if (noteHit == null) {
               state.select(entry);
               if (compact) setState(() => _compactEditorOpen = true);
@@ -843,8 +871,205 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           },
           onMenu: (position) => _showEntryMenu(context, state, entry, position),
         );
+        if (!gestureMode || selecting) return tile;
+        final scheme = Theme.of(context).colorScheme;
+        return Dismissible(
+          key: ValueKey<String>('entry-swipe-${entry.id}'),
+          direction: DismissDirection.horizontal,
+          background: _SwipeActionBackground(
+            alignment: Alignment.centerLeft,
+            color: scheme.primaryContainer,
+            icon: entry.pinned ? Icons.push_pin_outlined : Icons.push_pin,
+            label: entry.pinned ? '取消置顶' : '置顶',
+          ),
+          secondaryBackground: _SwipeActionBackground(
+            alignment: Alignment.centerRight,
+            color: scheme.errorContainer,
+            icon: Icons.delete_outline,
+            label: '移到回收站',
+          ),
+          // 动作在 confirmDismiss 里做完后返回 false：让列表按新状态重建，
+          // 不依赖 Dismissible 自己的删除动画（避免「dismissed widget still in tree」）。
+          confirmDismiss: (direction) async {
+            if (direction == DismissDirection.startToEnd) {
+              await state.togglePin(entry);
+              state.notifyUser(entry.pinned ? '已取消置顶' : '已置顶');
+            } else {
+              await state.deleteEntry(entry);
+              if (mounted) _checkedEntryIds.remove(entry.id);
+              state.notifyUser('已移到回收站：${_entryTitle(entry)}');
+            }
+            return false;
+          },
+          child: tile,
+        );
       },
     );
+    if (!selecting) return list;
+    return Column(
+      children: <Widget>[
+        _buildSelectionBar(context, state),
+        const Divider(height: 1),
+        Expanded(child: list),
+      ],
+    );
+  }
+
+  String _entryTitle(Entry entry) {
+    final title = entry.title.trim();
+    if (title.isNotEmpty) return title;
+    final firstLine = entry.bodyMd
+        .split('\n')
+        .map((line) => line.trim())
+        .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+    return firstLine.isEmpty ? '无标题' : firstLine;
+  }
+
+  void _enterSelection(String entryId) {
+    setState(() => _checkedEntryIds.add(entryId));
+  }
+
+  void _toggleChecked(String entryId) {
+    setState(() {
+      if (!_checkedEntryIds.remove(entryId)) _checkedEntryIds.add(entryId);
+    });
+  }
+
+  void _clearSelection() {
+    if (_checkedEntryIds.isEmpty) return;
+    setState(_checkedEntryIds.clear);
+  }
+
+  Widget _buildSelectionBar(BuildContext context, AppState state) {
+    final theme = Theme.of(context);
+    final ids = state.entries.map((entry) => entry.id).toSet();
+    final allSelected = ids.isNotEmpty && ids.every(_checkedEntryIds.contains);
+    return Material(
+      key: const Key('entry-selection-bar'),
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Row(
+          children: <Widget>[
+            IconButton(
+              tooltip: '退出多选',
+              onPressed: _clearSelection,
+              icon: const Icon(Icons.close),
+            ),
+            Expanded(
+              child: Text(
+                '已选 ${_checkedEntryIds.length} 项',
+                style: theme.textTheme.labelLarge,
+              ),
+            ),
+            IconButton(
+              key: const Key('batch-select-all'),
+              tooltip: allSelected ? '取消全选' : '全选',
+              onPressed: () {
+                setState(() {
+                  if (allSelected) {
+                    _checkedEntryIds.clear();
+                  } else {
+                    _checkedEntryIds
+                      ..clear()
+                      ..addAll(ids);
+                  }
+                });
+              },
+              icon: Icon(allSelected ? Icons.deselect : Icons.select_all),
+            ),
+            IconButton(
+              key: const Key('batch-tag'),
+              tooltip: '批量打标签',
+              onPressed: () => _batchAddTags(state),
+              icon: const Icon(Icons.sell_outlined),
+            ),
+            IconButton(
+              key: const Key('batch-export'),
+              tooltip: '批量导出',
+              onPressed: () => _batchExport(state),
+              icon: const Icon(Icons.file_download_outlined),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Entry> _checkedEntries(AppState state) => state.entries
+      .where((entry) => _checkedEntryIds.contains(entry.id))
+      .toList();
+
+  Future<void> _batchAddTags(AppState state) async {
+    var text = '';
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('批量添加标签'),
+        content: TextFormField(
+          key: const Key('batch-tag-input'),
+          autofocus: true,
+          onChanged: (value) => text = value,
+          onFieldSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+          decoration: const InputDecoration(
+            hintText: '空格或逗号分隔，例如：旅行 杭州',
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('batch-tag-confirm'),
+            onPressed: () => Navigator.of(dialogContext).pop(text),
+            child: const Text('添加'),
+          ),
+        ],
+      ),
+    );
+    if (raw == null || !mounted) return;
+    final tags = _parseBatchTags(raw);
+    if (tags.isEmpty) return;
+    final selected = _checkedEntries(state);
+    for (final entry in selected) {
+      final existing = state.tagsOf(entry.id);
+      final merged = <String>[
+        ...existing,
+        ...tags.where((tag) => !existing.contains(tag)),
+      ];
+      if (merged.length != existing.length) {
+        await state.setTags(entry, merged);
+      }
+    }
+    if (!mounted) return;
+    setState(_checkedEntryIds.clear);
+    state.notifyUser('已为 ${selected.length} 篇添加标签：${tags.join('、')}');
+  }
+
+  List<String> _parseBatchTags(String raw) => raw
+      .split(RegExp(r'[,，、\s]+'))
+      .map((tag) => tag.trim().replaceAll(RegExp(r'^#+'), '').trim())
+      .where((tag) => tag.isNotEmpty)
+      .toSet()
+      .toList(growable: false);
+
+  Future<void> _batchExport(AppState state) async {
+    final selected = _checkedEntries(state);
+    if (selected.isEmpty) return;
+    final dir = await state.pickDirectory(title: '选择批量导出目录');
+    if (dir == null || !mounted) return;
+    try {
+      final count = await state.exportEntriesToDirectory(selected, dir);
+      if (!mounted) return;
+      setState(_checkedEntryIds.clear);
+      state.notifyUser('已导出 $count 篇到 $dir');
+    } on Object catch (error) {
+      if (!mounted) return;
+      state.notifyUser('批量导出失败：$error');
+    }
   }
 
   Future<void> _showEntryMenu(
@@ -1000,6 +1225,45 @@ class _ListItem {
 
   final String? dateHeader;
   final Entry? entry;
+}
+
+/// 移动端列表左右滑手势的背景条。
+class _SwipeActionBackground extends StatelessWidget {
+  const _SwipeActionBackground({
+    required this.alignment,
+    required this.color,
+    required this.icon,
+    required this.label,
+  });
+
+  final Alignment alignment;
+  final Color color;
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      color: color,
+      alignment: alignment,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, color: scheme.onSecondaryContainer, size: 20),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: TextStyle(
+              color: scheme.onSecondaryContainer,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// 左栏头部的小图标按钮：240 宽的窄栏里「新建 + 星图 + 回收站 + 设置」必须挤得下，

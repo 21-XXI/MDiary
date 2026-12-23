@@ -460,6 +460,17 @@ v3.0 首发：
 3. **列表手势**：左滑删除进回收站、右滑置顶、长按多选批量打标签/导出；编辑器工具栏吸键盘上方（符号面板/附件/撤销现成能力换位置）；
 4. **生物识别应用锁**：local_auth（指纹/FaceID）；先做门锁，库加密（SQLCipher）仍留 v1.1；桌面端密码锁同步跟进，保持「锁」概念全端一致。
 
+- **落地 2026-12-23（Android 第五步）**：分享接收（`mdiary/share` 通道：冷启动 `getInitialShare` / 热启动 `onShare`，
+  MainActivity 接 `ACTION_SEND`/`ACTION_SEND_MULTIPLE`，`content://` 拷入 `cacheDir/incoming_share` ≤100MB；
+  `importSharedContent` 把文本/附件追加进今天的日记）；拍照直入今日（`image_picker ^1.2.4`，`AppState.capturePhoto`
+  + `照片-YYYYMMDD-HHMMSS.ext`，移动端底部工具栏/附件菜单入口）；列表手势与多选（移动端 `Dismissible` 右滑置顶/
+  左滑回收站、长按多选全选/批量打标签/批量导出、`PopScope` 先退多选；编辑器桌面大图标换底部横向滚动工具栏
+  吸键盘上方，含撤销/重做/符号/表情/附件/拍照/任务/历史）；应用锁（`local_auth ^3.0.4` + 桌面密码，加盐
+  SHA-256 存 `app_meta`，`AppLockGate` 冷启动/后台切回重锁、移动端自动生物识别、桌面端密码；仅门锁不加密库，
+  SQLCipher 留 v1.1；设置页「安全」分组；Android `FlutterFragmentActivity` + `USE_BIOMETRIC` +
+  `Theme.AppCompat.DayNight.NoActionBar`）。测试 `touch_features_test` 7 测 + `touch_ui_test` 11 测；
+  真机分享/相机/生物识别/软键盘与手势待实测。
+
 v3.1：
 5. **桌面小组件速记**：Android widget / iOS 主屏+锁屏小组件，点一下直达「今天」（home_widget 类包 + 少量原生代码）；
 6. **语音附件**：record 录音 + audioplayers 播放；**不做转写**（§5 非目标不变）。
@@ -525,7 +536,7 @@ v3.1：
 | 公共前置 | 平台抽象层收口（§11.2） | ~1 周 |
 | Linux | AppImage 打包、libsecret、字体路径 | ~1 周 **（已完成 2026-12-21/22：脚手架+构建+AppImage+位置记忆+字体回落+libsecret 实测+内置 llama 引擎）** |
 | macOS | 移植 + 签名公证（开发者账号 $99/年、沙箱 entitlements） | 1–2 周 **（2026-12-22 起：`macos/` 脚手架入库、Metal 后端、下载脚本、Ctrl/Cmd 主修饰键、菜单精简、平台分支复查、`package_macos.sh` 出包脚本（zip/dmg/重签名）；构建/签名/实机待 Mac）** |
-| Android | 手机+平板：响应式三档、触摸交互、SAF 导出、分享接收、触屏首发四项（§11.4） | 3–4 周 + 平板断点 ~1 周 **（2026-12-23 起步：`android/` 脚手架入库（MDiary / com.mdiary.mdiary / minSdk 24 / INTERNET / wrapper 入库）、`android_scaffold_test` 平台中立 4 测；Arch WSL 装 JDK17 + Android SDK 36 后首次 `flutter build apk --debug` 通过（169MB，包名/版本/ABI/权限校验通过），AGP 升 9.1.1、jvmargs 降 4G/1G；移动端平台回落层落地（`path_provider` 沙箱数据目录 `appSandbox`、隐藏 RAG/Agent/模型/多库/快捷键/打开目录、不跑 RAG 日常后台任务、llama 移动端拒绝、`secretStorageLabel` 补 Android/iOS）；响应式三档断点落地（`lib/ui/responsive.dart` + `home_page.dart`：<600 单栏列表↔编辑/系统返回回列表/抽屉日历与三级导航、600–840 两栏列表+编辑/右抽屉隐藏 Agent、>840 原三栏；`entry_editor_page.onBack`；`responsive_test` 5 测）；真机、release 签名与触摸/SAF/分享接收/触屏四项待做）** |
+| Android | 手机+平板：响应式三档、触摸交互、SAF 导出、分享接收、触屏首发四项（§11.4） | 3–4 周 + 平板断点 ~1 周 **（2026-12-23 起步：`android/` 脚手架入库（MDiary / com.mdiary.mdiary / minSdk 24 / INTERNET / wrapper 入库）、`android_scaffold_test` 平台中立 4 测；Arch WSL 装 JDK17 + Android SDK 36 后首次 `flutter build apk --debug` 通过（169MB，包名/版本/ABI/权限校验通过），AGP 升 9.1.1、jvmargs 降 4G/1G；移动端平台回落层落地（`path_provider` 沙箱数据目录 `appSandbox`、隐藏 RAG/Agent/模型/多库/快捷键/打开目录、不跑 RAG 日常后台任务、llama 移动端拒绝、`secretStorageLabel` 补 Android/iOS）；响应式三档断点落地（`lib/ui/responsive.dart` + `home_page.dart`：<600 单栏列表↔编辑/系统返回回列表/抽屉日历与三级导航、600–840 两栏列表+编辑/右抽屉隐藏 Agent、>840 原三栏；`entry_editor_page.onBack`；`responsive_test` 5 测）；触屏首发四项落地（分享接收 `mdiary/share` + Android 原生 `ACTION_SEND`/`ACTION_SEND_MULTIPLE`；`image_picker` 拍照直入今日；移动端列表右滑置顶/左滑回收站/长按多选批量标签与导出 + 编辑器底部工具栏吸键盘上方；`local_auth` 生物识别与桌面密码应用锁 `AppLockGate` + 设置页「安全」分组，仅门锁不加密库；`touch_features_test` 7 测 + `touch_ui_test` 11 测）；真机、release 签名与 SAF 导出待做）** |
 | iOS | 复用 Android 成果 + 审核风险 | 2–3 周 |
 | 手写 P1–P3 | §11.5 | 5–7 周（v3.x，可与同步并行） |
 | v3.1 | 小组件速记 + 语音附件 | 1–2 周 |

@@ -422,6 +422,22 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     }
   }
 
+  /// 系统相机拍照直入当前日记（移动端，§11.4）。
+  Future<void> _takePhoto() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final attached = await _state.capturePhoto(widget.entry);
+      if (attached == null || !mounted) return;
+      _insertMarkdown(attached.markdownLink);
+      setState(_reloadAttachments);
+    } on Object catch (error) {
+      if (mounted) _showMessage('拍照失败：$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   /// 粘贴截图（Windows）：剪贴板里是图片就落成附件并插入引用。
   Future<void> _pasteScreenshot() async {
     if (_busy) return;
@@ -566,6 +582,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     if (_child != null) {
       return _buildChildNote(context);
     }
+    final mobile = isMobilePlatform();
     return Focus(
       canRequestFocus: false,
       onKeyEvent: _handlePageKeys,
@@ -577,7 +594,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         children: <Widget>[
           SizedBox(
             height: _zen ? 0 : null,
-            child: _zen ? null : _buildToolbar(context),
+            child: _zen ? null : _buildToolbar(context, mobile: mobile),
           ),
           SizedBox(
             height: _zen ? 0 : 1,
@@ -593,6 +610,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
             height: _zen ? 0 : null,
             child: _zen ? null : _buildFooter(context, scheme),
           ),
+          if (mobile && !_zen) _buildMobileBottomBar(context),
         ],
       ),
     );
@@ -812,6 +830,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
         ),
         const Divider(height: 1),
         _buildFooter(context, scheme, chars: controller.text.length),
+        if (isMobilePlatform()) _buildMobileBottomBar(context, childMode: true),
       ],
     );
   }
@@ -947,7 +966,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     );
   }
 
-  Widget _buildToolbar(BuildContext context) {
+  Widget _buildToolbar(BuildContext context, {bool mobile = false}) {
     final theme = Theme.of(context);
     return Padding(
       key: const Key('editor-toolbar'),
@@ -1023,21 +1042,22 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                   spacing: 0,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
-                    IconButton(
-                      tooltip: '表情',
-                      onPressed: () async {
-                        final code = await showEmojiPicker(
-                          context,
-                          state: _state,
-                        );
-                        if (code == null || !mounted) return;
-                        insertSymbol(
-                          _bodyController,
-                          SymbolItem(code, ':$code: '),
-                        );
-                      },
-                      icon: const Icon(Icons.emoji_emotions_outlined),
-                    ),
+                    if (!mobile)
+                      IconButton(
+                        tooltip: '表情',
+                        onPressed: () async {
+                          final code = await showEmojiPicker(
+                            context,
+                            state: _state,
+                          );
+                          if (code == null || !mounted) return;
+                          insertSymbol(
+                            _bodyController,
+                            SymbolItem(code, ':$code: '),
+                          );
+                        },
+                        icon: const Icon(Icons.emoji_emotions_outlined),
+                      ),
                     PopupMenuButton<String>(
                       tooltip: '编辑工具',
                       icon: const Icon(Icons.more_horiz),
@@ -1073,6 +1093,14 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                             onChanged: () =>
                                 _onBodyChanged(_bodyController.text),
                           );
+                        } else if (value == 'history') {
+                          _openHistory();
+                        } else if (value == 'export') {
+                          _export();
+                        } else if (value == 'pin') {
+                          _state.togglePin(widget.entry);
+                        } else if (value == 'delete') {
+                          _delete();
                         }
                       },
                       itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
@@ -1099,64 +1127,85 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                           value: 'commands',
                           child: Text('命令面板（${primaryShortcutLabel('P')}）'),
                         ),
+                        if (mobile) ...<PopupMenuEntry<String>>[
+                          const PopupMenuDivider(),
+                          const PopupMenuItem<String>(
+                            value: 'history',
+                            child: Text('历史版本'),
+                          ),
+                          const PopupMenuItem<String>(
+                            value: 'export',
+                            child: Text('导出为 .md'),
+                          ),
+                          PopupMenuItem<String>(
+                            value: 'pin',
+                            child: Text(widget.entry.pinned ? '取消置顶' : '置顶'),
+                          ),
+                          const PopupMenuItem<String>(
+                            value: 'delete',
+                            child: Text('删除'),
+                          ),
+                        ],
                       ],
                     ),
-                    IconButton(
-                      tooltip: '任务进度（勾选 checkbox）',
-                      onPressed: _showTasks,
-                      icon: const Icon(Icons.checklist_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '符号与公式',
-                      onPressed: () =>
-                          showSymbolPalette(context, _bodyController),
-                      icon: const Icon(Icons.functions),
-                    ),
-                    IconButton(
-                      tooltip: '添加子 md 文件',
-                      onPressed: _busy ? null : _createChildNote,
-                      icon: const Icon(Icons.note_add_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '插入附件（≤ 100 MB）',
-                      onPressed: _busy ? null : _insertAttachment,
-                      icon: const Icon(Icons.attach_file),
-                    ),
-                    IconButton(
-                      tooltip: '粘贴截图（${primaryShortcutLabel('Shift+V')}）',
-                      onPressed: _busy ? null : _pasteScreenshot,
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '历史版本',
-                      onPressed: _openHistory,
-                      icon: const Icon(Icons.history),
-                    ),
-                    IconButton(
-                      key: const Key('zen-toggle'),
-                      tooltip: '专注模式（${primaryShortcutLabel('Shift+F')}）',
-                      onPressed: _toggleZen,
-                      icon: const Icon(Icons.center_focus_strong_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '导出为 .md',
-                      onPressed: _export,
-                      icon: const Icon(Icons.file_download_outlined),
-                    ),
-                    IconButton(
-                      tooltip: widget.entry.pinned ? '取消置顶' : '置顶',
-                      onPressed: () => _state.togglePin(widget.entry),
-                      icon: Icon(
-                        widget.entry.pinned
-                            ? Icons.push_pin
-                            : Icons.push_pin_outlined,
+                    if (!mobile) ...<Widget>[
+                      IconButton(
+                        tooltip: '任务进度（勾选 checkbox）',
+                        onPressed: _showTasks,
+                        icon: const Icon(Icons.checklist_outlined),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: '删除',
-                      onPressed: _delete,
-                      icon: const Icon(Icons.delete_outline),
-                    ),
+                      IconButton(
+                        tooltip: '符号与公式',
+                        onPressed: () =>
+                            showSymbolPalette(context, _bodyController),
+                        icon: const Icon(Icons.functions),
+                      ),
+                      IconButton(
+                        tooltip: '添加子 md 文件',
+                        onPressed: _busy ? null : _createChildNote,
+                        icon: const Icon(Icons.note_add_outlined),
+                      ),
+                      IconButton(
+                        tooltip: '插入附件（≤ 100 MB）',
+                        onPressed: _busy ? null : _insertAttachment,
+                        icon: const Icon(Icons.attach_file),
+                      ),
+                      IconButton(
+                        tooltip: '粘贴截图（${primaryShortcutLabel('Shift+V')}）',
+                        onPressed: _busy ? null : _pasteScreenshot,
+                        icon: const Icon(Icons.add_photo_alternate_outlined),
+                      ),
+                      IconButton(
+                        tooltip: '历史版本',
+                        onPressed: _openHistory,
+                        icon: const Icon(Icons.history),
+                      ),
+                      IconButton(
+                        key: const Key('zen-toggle'),
+                        tooltip: '专注模式（${primaryShortcutLabel('Shift+F')}）',
+                        onPressed: _toggleZen,
+                        icon: const Icon(Icons.center_focus_strong_outlined),
+                      ),
+                      IconButton(
+                        tooltip: '导出为 .md',
+                        onPressed: _export,
+                        icon: const Icon(Icons.file_download_outlined),
+                      ),
+                      IconButton(
+                        tooltip: widget.entry.pinned ? '取消置顶' : '置顶',
+                        onPressed: () => _state.togglePin(widget.entry),
+                        icon: Icon(
+                          widget.entry.pinned
+                              ? Icons.push_pin
+                              : Icons.push_pin_outlined,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '删除',
+                        onPressed: _delete,
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -1628,6 +1677,137 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
   }
 
   /// [chars] 传子笔记字数时，页脚只报那一篇（就地编辑子笔记的场景）。
+  Widget _buildMobileBottomBar(BuildContext context, {bool childMode = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    final controller = childMode ? _childBody : _bodyController;
+
+    void syncText() {
+      final target = controller;
+      if (target == null) return;
+      if (childMode) {
+        _onChildChanged(target.text);
+      } else {
+        _onBodyChanged(target.text);
+      }
+    }
+
+    void undo(bool redo) {
+      final target = _undoTarget;
+      final changed = redo ? target.redo() : target.undo();
+      if (!changed) return;
+      _applyUndoToState(target);
+      _focusUndoTarget(target);
+    }
+
+    Future<void> insertEmoji() async {
+      final code = await showEmojiPicker(context, state: _state);
+      if (code == null || !mounted || controller == null) return;
+      insertSymbol(controller, SymbolItem(code, ':$code: '));
+      syncText();
+    }
+
+    return Material(
+      key: const Key('editor-mobile-toolbar'),
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+      child: SizedBox(
+        height: 48,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: Row(
+            children: <Widget>[
+              IconButton(
+                key: const Key('mobile-undo'),
+                tooltip: '撤销',
+                onPressed: () => undo(false),
+                icon: const Icon(Icons.undo),
+              ),
+              IconButton(
+                key: const Key('mobile-redo'),
+                tooltip: '重做',
+                onPressed: () => undo(true),
+                icon: const Icon(Icons.redo),
+              ),
+              IconButton(
+                tooltip: '符号与公式',
+                onPressed: controller == null
+                    ? null
+                    : () async {
+                        await showSymbolPalette(context, controller);
+                        if (mounted) syncText();
+                      },
+                icon: const Icon(Icons.functions),
+              ),
+              IconButton(
+                tooltip: '表情',
+                onPressed: controller == null ? null : insertEmoji,
+                icon: const Icon(Icons.emoji_emotions_outlined),
+              ),
+              if (!childMode)
+                PopupMenuButton<String>(
+                  key: const Key('mobile-attach-menu'),
+                  tooltip: '附件与拍照',
+                  icon: const Icon(Icons.attach_file),
+                  onSelected: (value) {
+                    if (value == 'file') {
+                      _insertAttachment();
+                    } else if (value == 'camera') {
+                      _takePhoto();
+                    }
+                  },
+                  itemBuilder: (menuContext) => <PopupMenuEntry<String>>[
+                    const PopupMenuItem<String>(
+                      key: Key('mobile-attach-file'),
+                      value: 'file',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(Icons.folder_open_outlined, size: 18),
+                          SizedBox(width: 10),
+                          Text('选择文件'),
+                        ],
+                      ),
+                    ),
+                    if (isMobilePlatform())
+                      const PopupMenuItem<String>(
+                        key: Key('mobile-attach-camera'),
+                        value: 'camera',
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(Icons.photo_camera_outlined, size: 18),
+                            SizedBox(width: 10),
+                            Text('拍照'),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              if (!childMode)
+                IconButton(
+                  tooltip: '任务进度（勾选 checkbox）',
+                  onPressed: _showTasks,
+                  icon: const Icon(Icons.checklist_outlined),
+                ),
+              if (!childMode)
+                IconButton(
+                  key: const Key('mobile-camera-button'),
+                  tooltip: '拍照',
+                  onPressed: _busy ? null : _takePhoto,
+                  icon: const Icon(Icons.photo_camera_outlined),
+                ),
+              IconButton(
+                tooltip: '历史版本',
+                onPressed: _openHistory,
+                icon: const Icon(Icons.history),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFooter(BuildContext context, ColorScheme scheme, {int? chars}) {
     final theme = Theme.of(context);
     final childMode = chars != null;

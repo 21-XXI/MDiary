@@ -2,6 +2,8 @@
     <!-- 内置 llama 引擎走 127.0.0.1:随机端口，模型下载/检查更新/云端模型也要联网；
          Android 上连本地 socket 同样需要 INTERNET 权限（debug manifest 里也有，release 只认这份）。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 生物识别应用锁（local_auth）在 Android 9+ 需要 USE_BIOMETRIC。 -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <application
         android:label="MDiary"
         android:name="${applicationName}"
@@ -26,6 +28,17 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- 系统分享目标：任何 App 分享文字/图片/文件到 MDiary，追加进今天的日记。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
             </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.

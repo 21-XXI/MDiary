@@ -175,6 +175,8 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
           ),
+          const SectionLabel('安全'),
+          _AppLockCard(),
           if (!mobile) ...<Widget>[
             const SectionLabel('模型'),
             Card(
@@ -219,7 +221,8 @@ class SettingsPage extends StatelessWidget {
                       : IconButton(
                           tooltip: '在资源管理器中打开',
                           icon: const Icon(Icons.open_in_new),
-                          onPressed: () => state.openInSystem(state.libraryPath),
+                          onPressed: () =>
+                              state.openInSystem(state.libraryPath),
                         ),
                 ),
                 if (!mobile) ...<Widget>[
@@ -346,7 +349,8 @@ class SettingsPage extends StatelessWidget {
                       : IconButton(
                           tooltip: '在资源管理器中打开',
                           icon: const Icon(Icons.open_in_new),
-                          onPressed: () => state.openInSystem(state.dataRootPath),
+                          onPressed: () =>
+                              state.openInSystem(state.dataRootPath),
                         ),
                 ),
                 const Divider(height: 1),
@@ -1803,6 +1807,230 @@ class _CheckUpdateTileState extends State<_CheckUpdateTile> {
             )
           : const Icon(Icons.chevron_right),
       onTap: _checking ? null : _check,
+    );
+  }
+}
+
+/// 应用锁门锁卡片（§11.4）：移动端生物识别/设备锁屏凭据，桌面端密码。
+class _AppLockCard extends StatefulWidget {
+  const _AppLockCard();
+
+  @override
+  State<_AppLockCard> createState() => _AppLockCardState();
+}
+
+class _AppLockCardState extends State<_AppLockCard> {
+  bool _busy = false;
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _toggle(bool enable) async {
+    if (_busy) return;
+    final state = AppScope.of(context);
+    final mobile = isMobilePlatform();
+    setState(() => _busy = true);
+    try {
+      if (mobile) {
+        if (enable) {
+          final available = await state.appLockBiometricAvailable();
+          if (!available) {
+            _toast('设备未设置锁屏或生物识别，无法启用应用锁');
+            return;
+          }
+          final ok = await state.authenticateAppLockBiometric();
+          if (!ok) {
+            _toast('验证未通过，未启用应用锁');
+            return;
+          }
+          state.enableBiometricAppLock();
+          _toast('已启用应用锁：下次启动或切回应用时需要解锁');
+        } else {
+          final ok = await state.authenticateAppLockBiometric();
+          if (!ok) {
+            _toast('验证未通过，应用锁保持开启');
+            return;
+          }
+          state.disableAppLock();
+          _toast('已关闭应用锁');
+        }
+      } else if (enable) {
+        final password = await showDialog<String>(
+          context: context,
+          builder: (_) =>
+              const _LockPasswordDialog(title: '设置应用锁密码', confirm: true),
+        );
+        if (password == null) return;
+        state.enablePasswordAppLock(password);
+        _toast('已启用应用锁：下次启动或切回应用时需输入密码');
+      } else {
+        final password = await showDialog<String>(
+          context: context,
+          builder: (_) =>
+              const _LockPasswordDialog(title: '输入当前应用锁密码', confirm: false),
+        );
+        if (password == null) return;
+        if (!state.verifyAppLockPassword(password)) {
+          _toast('密码不正确，应用锁保持开启');
+          return;
+        }
+        state.disableAppLock();
+        _toast('已关闭应用锁');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _changePassword() async {
+    if (_busy) return;
+    final state = AppScope.of(context);
+    final password = await showDialog<String>(
+      context: context,
+      builder: (_) =>
+          const _LockPasswordDialog(title: '修改应用锁密码', confirm: true),
+    );
+    if (password == null || !mounted) return;
+    state.enablePasswordAppLock(password);
+    _toast('应用锁密码已更新');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final mobile = isMobilePlatform();
+    final enabled = state.appLockEnabled;
+    return Card(
+      child: Column(
+        children: <Widget>[
+          SwitchListTile(
+            key: const Key('app-lock-switch'),
+            secondary: const Icon(Icons.lock_outline),
+            title: const Text('应用锁'),
+            subtitle: Text(
+              mobile
+                  ? '启动或切回应用时要求指纹 / 面容或设备锁屏密码解锁（仅门锁，不加密库文件）'
+                  : '启动或切回应用时要求输入密码（仅门锁，不加密库文件）',
+            ),
+            value: enabled,
+            onChanged: _busy ? null : _toggle,
+          ),
+          if (!mobile && enabled) ...<Widget>[
+            const Divider(height: 1),
+            ListTile(
+              key: const Key('app-lock-change-password'),
+              leading: const Icon(Icons.password),
+              title: const Text('修改应用锁密码'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _busy ? null : _changePassword,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 设置/校验应用锁密码的对话框；返回 null = 取消。
+class _LockPasswordDialog extends StatefulWidget {
+  const _LockPasswordDialog({required this.title, required this.confirm});
+
+  final String title;
+  final bool confirm;
+
+  @override
+  State<_LockPasswordDialog> createState() => _LockPasswordDialogState();
+}
+
+class _LockPasswordDialogState extends State<_LockPasswordDialog> {
+  final TextEditingController _password = TextEditingController();
+  final TextEditingController _confirm = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final password = _password.text;
+    if (widget.confirm && password.length < 4) {
+      setState(() => _error = '密码至少 4 位');
+      return;
+    }
+    if (widget.confirm && password != _confirm.text) {
+      setState(() => _error = '两次输入的密码不一致');
+      return;
+    }
+    if (!widget.confirm && password.isEmpty) {
+      setState(() => _error = '请输入密码');
+      return;
+    }
+    Navigator.of(context).pop(password);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextField(
+            key: const Key('app-lock-password-input'),
+            controller: _password,
+            autofocus: true,
+            obscureText: true,
+            onSubmitted: (_) => widget.confirm ? null : _submit(),
+            decoration: const InputDecoration(
+              labelText: '密码',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          if (widget.confirm) ...<Widget>[
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('app-lock-password-confirm'),
+              controller: _confirm,
+              obscureText: true,
+              onSubmitted: (_) => _submit(),
+              decoration: const InputDecoration(
+                labelText: '再输一次',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ],
+          if (_error != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const Key('app-lock-password-save'),
+          onPressed: _submit,
+          child: const Text('确定'),
+        ),
+      ],
     );
   }
 }

@@ -21,6 +21,21 @@ import 'package:sqlite3/open.dart';
 
 /// 专注模式：左栏/工具栏/页脚隐藏，Ctrl+Shift+F 切换，Esc 退出，切篇自动退出。
 void main() {
+  void desktopTestWidgets(
+    String description,
+    WidgetTesterCallback callback, {
+    bool skip = false,
+  }) {
+    testWidgets(description, (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        await callback(tester);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    }, skip: skip);
+  }
+
   final dll = _locateSqlite3();
   if (dll != null) {
     open.overrideFor(OperatingSystem.windows, () => DynamicLibrary.open(dll));
@@ -75,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('点按钮进专注：左栏、工具栏、页脚都收起', (tester) async {
+  desktopTestWidgets('点按钮进专注：左栏、工具栏、页脚都收起', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     expect(find.byKey(const Key('left-pane')), findsOneWidget);
@@ -94,7 +109,7 @@ void main() {
     expect(find.byKey(const Key('editor-body')), findsOneWidget);
   }, skip: skip);
 
-  testWidgets('Esc 退出专注', (tester) async {
+  desktopTestWidgets('Esc 退出专注', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
     await tester.tap(find.byKey(const Key('zen-toggle')));
@@ -112,7 +127,7 @@ void main() {
     expect(find.byKey(const Key('editor-footer')), findsOneWidget);
   }, skip: skip);
 
-  testWidgets('Ctrl+Shift+F 进出，Ctrl+F 仍是搜索', (tester) async {
+  desktopTestWidgets('Ctrl+Shift+F 进出，Ctrl+F 仍是搜索', (tester) async {
     await pumpApp(tester);
     await createEntry(tester);
 
@@ -162,7 +177,7 @@ void main() {
     }
   }, skip: skip);
 
-  testWidgets('切到另一篇日记自动退出专注', (tester) async {
+  desktopTestWidgets('切到另一篇日记自动退出专注', (tester) async {
     await pumpApp(tester);
     late Entry first;
     late Entry second;

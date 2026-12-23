@@ -40,6 +40,12 @@ android {
     }
 }
 
+// local_auth 要求 LaunchTheme 继承 AppCompat 主题（local_auth_android README）；
+// 它通过 androidx.biometric 传递带入 appcompat，这里仍显式声明避免主题资源解析受传递依赖变动影响。
+dependencies {
+    implementation("androidx.appcompat:appcompat:1.7.1")
+}
+
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

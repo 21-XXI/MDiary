@@ -7,7 +7,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/app_lock.dart';
 import '../core/app_paths.dart';
+import '../core/biometric_lock.dart';
+import '../core/camera_capture.dart';
+import '../core/share_receiver.dart';
 import '../core/bigram.dart';
 import '../core/clipboard_image.dart';
 import '../core/ids.dart';
@@ -123,6 +127,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
     this.revisionBucket = const Duration(minutes: 10),
     this.revisionClock,
     ClipboardImageReader? clipboardImageReader,
+    CameraCapture? cameraCapture,
+    BiometricCheck? biometricCheck,
+    BiometricAvailability? biometricAvailable,
     this.ragEmbedder,
     this.ragSummarizerOverride,
     this.ragAnswererOverride,
@@ -136,6 +143,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }) : _filePicker = filePicker ?? _defaultFilePicker,
        _directoryPicker = directoryPicker ?? _defaultDirectoryPicker,
        _clipboardImageReader = clipboardImageReader ?? ClipboardImage.read,
+       _cameraCapture = cameraCapture ?? captureImageFromCamera,
+       _biometricCheck = biometricCheck ?? authenticateBiometricPrompt,
+       _biometricAvailable = biometricAvailable ?? deviceBiometricAvailable,
        revisionRepo = revisionRepository ?? RevisionRepository(db),
        tagRepo = tagRepository ?? TagRepository(db) {
     appearance = AppearanceSettings();
@@ -1254,6 +1264,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
   final SingleFilePicker _filePicker;
   final DirectoryPicker _directoryPicker;
   final ClipboardImageReader _clipboardImageReader;
+  final CameraCapture _cameraCapture;
+  final BiometricCheck _biometricCheck;
+  final BiometricAvailability _biometricAvailable;
 
   /// 数据根目录（设置页展示/打开用）。由 main 注入，UI 不直接依赖全局 AppPaths。
   @override
@@ -2194,6 +2207,64 @@ class AppState extends ChangeNotifier implements LibraryHost {
     return attachBytes(entry, file.bytes, file.name);
   }
 
+  /// 调系统相机拍照并入库（§11.4 拍照直入今日）；取消返回 null。
+  Future<AttachedFile?> capturePhoto(Entry entry) async {
+    final captured = await _cameraCapture();
+    if (captured == null) return null;
+    final now = DateTime.now();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final lower = captured.name.toLowerCase();
+    final ext = <String>[
+      '.jpg',
+      '.jpeg',
+      '.png',
+      '.webp',
+      '.heic',
+    ].firstWhere(lower.endsWith, orElse: () => '.jpg');
+    final filename =
+        '照片-${now.year}${two(now.month)}${two(now.day)}-'
+        '${two(now.hour)}${two(now.minute)}${two(now.second)}$ext';
+    return attachBytes(entry, captured.bytes, filename);
+  }
+
+  // ───────────────────────────── 分享接收 ─────────────────────────────
+
+  /// 把其他 App 分享进来的文本/文件追加到今天的日记（§11.4 随手收集）。
+  ///
+  /// 文本按原样追加一段；文件走 [attachPath] 入库并追加 `assets/<sha>.<ext>`
+  /// 引用（图片是 Markdown 图片链接）。返回追加的项数（文本算 1 项）。
+  Future<int> importSharedContent(SharedContent content) async {
+    final text = content.text?.trim();
+    final paths = content.paths
+        .where((path) => path.isNotEmpty && File(path).existsSync())
+        .toList(growable: false);
+    if ((text == null || text.isEmpty) && paths.isEmpty) return 0;
+    final entry = await ensureDailyEntry();
+    var body = _selected?.id == entry.id ? _pendingBody : entry.bodyMd;
+    var added = 0;
+    if (text != null && text.isNotEmpty) {
+      final current = body.trimRight();
+      body = current.isEmpty ? text : '$current\n\n$text';
+      added++;
+    }
+    for (final path in paths) {
+      try {
+        final result = await attachPath(entry, path);
+        final current = body.trimRight();
+        body = current.isEmpty
+            ? result.markdownLink
+            : '$current\n\n${result.markdownLink}';
+        added++;
+      } on Object {
+        // 单个文件超限/损坏不影响其余内容
+      }
+    }
+    if (added == 0) return 0;
+    draftChanged(body: body, immediate: true);
+    await flushNow();
+    return added;
+  }
+
   Future<AttachedFile> attachBytes(
     Entry entry,
     Uint8List bytes,
@@ -2315,6 +2386,67 @@ class AppState extends ChangeNotifier implements LibraryHost {
       throw StateError('这篇日记已被删除，无法导出');
     }
     return markdownIo.exportEntry(fresh, dir);
+  }
+
+  /// 批量导出多篇到同一目录（列表多选导出用）；返回成功导出的篇数。
+  Future<int> exportEntriesToDirectory(
+    Iterable<Entry> entries,
+    String directory,
+  ) async {
+    await flushNow();
+    var count = 0;
+    for (final entry in entries) {
+      final fresh = entryRepo.findById(entry.id);
+      if (fresh == null || fresh.isDeleted) continue;
+      await markdownIo.exportEntry(fresh, directory);
+      count++;
+    }
+    return count;
+  }
+
+  // ───────────────────────────── 应用锁（门锁） ─────────────────────────────
+
+  static const String _kAppLockEnabled = 'app_lock_enabled';
+  static const String _kAppLockSalt = 'app_lock_salt';
+  static const String _kAppLockHash = 'app_lock_hash';
+
+  /// 是否启用了应用锁（仅门锁；库文件仍是明文，SQLCipher 留 v1.1）。
+  bool get appLockEnabled => metaRepo.getBool(_kAppLockEnabled);
+
+  /// 是否已存过桌面密码（用于设置页文案/校验）。
+  bool get appLockPasswordSet => (metaRepo.get(_kAppLockHash) ?? '').isNotEmpty;
+
+  Future<bool> appLockBiometricAvailable() => _biometricAvailable();
+
+  Future<bool> authenticateAppLockBiometric() => _biometricCheck();
+
+  /// 移动端：启用生物识别/设备锁屏凭据门锁（启用前由界面先验证一次）。
+  void enableBiometricAppLock() {
+    metaRepo.set(_kAppLockEnabled, '1');
+    notifyListeners();
+  }
+
+  /// 桌面端：设置密码并启用门锁（存加盐哈希，不存明文）。
+  void enablePasswordAppLock(String password) {
+    final salt = generateLockSalt();
+    metaRepo.set(_kAppLockSalt, salt);
+    metaRepo.set(_kAppLockHash, hashLockPassword(password, salt));
+    metaRepo.set(_kAppLockEnabled, '1');
+    notifyListeners();
+  }
+
+  bool verifyAppLockPassword(String password) {
+    final salt = metaRepo.get(_kAppLockSalt) ?? '';
+    final hash = metaRepo.get(_kAppLockHash) ?? '';
+    if (salt.isEmpty || hash.isEmpty) return false;
+    return verifyLockPassword(password, salt, hash);
+  }
+
+  void disableAppLock() {
+    metaRepo.set(_kAppLockEnabled, '0');
+    metaRepo.set(_kAppLockSalt, '');
+    metaRepo.set(_kAppLockHash, '');
+    notifyListeners();
   }
 
   Future<ExportResult?> exportLibrary() async {
