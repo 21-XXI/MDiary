@@ -51,8 +51,12 @@ void main() {
   late AppDatabase db;
   late AppState state;
   late bool safOk;
+  late bool importOk;
   late bool shareOk;
   late String? safTitle;
+  late String? importTitle;
+  late String? importTargetPath;
+  late List<MapEntry<String, String>> importPayload;
   late String? safSourcePath;
   late List<String> safFiles;
   late String? sharedPath;
@@ -99,8 +103,12 @@ void main() {
     final attachmentRepo = AttachmentRepository(db);
     final store = AttachmentStore(Directory('${tempDir.path}/attachments'));
     safOk = true;
+    importOk = true;
     shareOk = true;
     safTitle = null;
+    importTitle = null;
+    importTargetPath = null;
+    importPayload = <MapEntry<String, String>>[];
     safSourcePath = null;
     safFiles = <String>[];
     sharedPath = null;
@@ -128,6 +136,17 @@ void main() {
         final snapshot = snapshotFiles(sourceDir);
         safFiles = snapshot.keys.toList();
         return safOk;
+      },
+      safDirectoryImporter: (targetDir, {title}) async {
+        importTargetPath = targetDir;
+        importTitle = title;
+        if (!importOk) return false;
+        for (final item in importPayload) {
+          final file = File(p.join(targetDir, item.key));
+          file.parent.createSync(recursive: true);
+          file.writeAsStringSync(item.value);
+        }
+        return true;
       },
       systemFileSharer: (path, {mimeType, subject}) async {
         sharedPath = path;
@@ -234,7 +253,53 @@ void main() {
 
         safOk = false;
         expect(await state.exportLibrary(), isNull);
-        expect(await state.importLibrary(), isNull, reason: '移动端暂不提供目录导入');
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    test('importLibrary 移动端：SAF 暂存目录导入 .md，重复跳过并清理暂存', () async {
+      importPayload = <MapEntry<String, String>>[
+        MapEntry(
+          'inbox/note.md',
+          '---\ntitle: SAF 导入甲\ndate: 2026-12-21\n---\n\n导入正文甲',
+        ),
+        MapEntry(
+          '2026/12/20/2026-12-20-日记.md',
+          '---\ntitle: SAF 导入乙\ndate: 2026-12-20\n---\n\n导入正文乙',
+        ),
+      ];
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      try {
+        final result = await state.importLibrary();
+        expect(result, isNotNull);
+        expect(importTitle, '选择包含 .md 的目录');
+        expect(importTargetPath, contains('.import_staging'));
+        expect(Directory(importTargetPath!).existsSync(), isFalse);
+        expect(result!.imported, 2);
+        expect(result.skipped, 0);
+        expect(result.errors, isEmpty);
+        expect(state.entries.length, 2);
+        expect(
+          state.entries.map((entry) => entry.title),
+          containsAll(<String>['SAF 导入甲', 'SAF 导入乙']),
+        );
+
+        final firstTarget = importTargetPath;
+        final again = await state.importLibrary();
+        expect(again, isNotNull);
+        expect(importTargetPath, isNot(firstTarget), reason: '每次导入用独立暂存目录');
+        expect(Directory(importTargetPath!).existsSync(), isFalse);
+        expect(again!.imported, 0);
+        expect(again.skipped, 2);
+        expect(state.entries.length, 2);
+
+        importOk = false;
+        final targetBeforeCancel = importTargetPath;
+        expect(await state.importLibrary(), isNull);
+        expect(importTargetPath, isNot(targetBeforeCancel));
+        expect(Directory(importTargetPath!).existsSync(), isFalse);
+        expect(state.entries.length, 2);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
@@ -290,6 +355,17 @@ void main() {
           safTitle = title;
           safFiles = snapshotFiles(sourceDir).keys.toList();
           return safOk;
+        },
+        safDirectoryImporter: (targetDir, {title}) async {
+          importTargetPath = targetDir;
+          importTitle = title;
+          if (!importOk) return false;
+          for (final item in importPayload) {
+            final file = File(p.join(targetDir, item.key));
+            file.parent.createSync(recursive: true);
+            file.writeAsStringSync(item.value);
+          }
+          return true;
         },
         systemFileSharer: (path, {mimeType, subject}) async {
           sharedPath = path;
@@ -402,15 +478,20 @@ void main() {
     }, skip: skip);
 
     _testWidgetsWithPlatform(
-      '设置页：移动端隐藏从目录导入，整库导出走 SAF 并提示所选目录',
+      '设置页：移动端恢复从目录导入（走 SAF）、整库导出走 SAF 并提示所选目录',
       TargetPlatform.android,
       (tester) async {
         await addEntry(uiState, DateTime(2026, 12, 20), '设置导出', body: '正文');
+        importPayload = <MapEntry<String, String>>[
+          MapEntry(
+            'inbox/note.md',
+            '---\ntitle: 设置导入\ndate: 2026-12-19\n---\n\n导入正文',
+          ),
+        ];
         await pumpAt(tester, const Size(360, 720));
         await tester.tap(find.byTooltip('设置'));
         await tester.pumpAndSettle();
         expect(find.byType(SettingsPage), findsOneWidget);
-        expect(find.text('从目录导入 .md'), findsNothing);
 
         final scrollable = find
             .descendant(
@@ -419,15 +500,37 @@ void main() {
             )
             .first;
         await tester.scrollUntilVisible(
-          find.text('整库导出'),
+          find.text('从目录导入 .md'),
           200,
           scrollable: scrollable,
         );
         await tester.pumpAndSettle();
+        await tapAsync(tester, find.text('从目录导入 .md'));
+        expect(importTitle, '选择包含 .md 的目录');
+        expect(importTargetPath, contains('.import_staging'));
+        expect(Directory(importTargetPath!).existsSync(), isFalse);
+        expect(find.text('导入 1 篇，跳过重复 0 篇'), findsOneWidget);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(seconds: 4)),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('整库导出'));
+        await tester.pumpAndSettle();
         await tapAsync(tester, find.text('整库导出'));
+        await tester.runAsync(() async {
+          for (var i = 0; i < 60 && safTitle == null; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+        });
+        await tester.pumpAndSettle();
         expect(safTitle, '选择整库导出位置');
         expect(safFiles.where((name) => name.endsWith('.zip')), hasLength(1));
         expect(find.textContaining('到 所选目录'), findsOneWidget);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(seconds: 4)),
+        );
+        await tester.pumpAndSettle();
       },
       skip: skip,
     );

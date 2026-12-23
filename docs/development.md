@@ -309,13 +309,34 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
     `test/android_scaffold_test.dart` 扩 FileProvider/`mdiary/files`/签名配置/出包脚本守卫。
   - 未验证：真机 SAF 选择目录、DocumentsProvider 写入同名覆盖/重名行为、系统分享面板目标、release 签名实机
     安装与升级覆盖；见 `docs/project.md` §11.3 与 §12.3 队列。
+- SAF 目录导入（2026-12-23 第七步落地，§11.3）：
+  - `lib/core/mobile_files.dart`：新增 `SafDirectoryImporter` typedef 与
+    `MobileFilesChannel.importDirectory(targetDir, {title})`（`MissingPluginException` /
+    `PlatformException` 静默返回 false），顶层 `importDirectoryFromSaf`。
+  - `AppState` 构造新增可注入 `safDirectoryImporter`；暂存辅助收拢为
+    `_createStagingDir(bucket, label)`，导入用 `<数据根>/.import_staging/library_<微秒>`；
+    `importLibrary()` 移动端先经原生 SAF 把所选目录树拷进暂存目录（取消/失败返回 null），
+    再走 `markdownIo.importDirectory` 解析入库并 `refresh()`，`finally` 清理暂存；桌面端
+    `pickDirectory + importDirectory` 不变。
+  - 界面：设置页移动端恢复「从目录导入 .md」入口（副标题说明递归导入所选目录全部 .md，重复跳过），
+    成功提示沿用导入/跳过/失败计数。
+  - Android 原生：`MainActivity.kt` 的 `mdiary/files` 通道新增 `importDirectory`，复用
+    `safTreeLauncher` 的 `ACTION_OPEN_DOCUMENT_TREE`；`copyTreeToDirectory` →
+    `copyTreeChildren` 用 `DocumentsContract.buildChildDocumentsUriUsingTree` + `query`
+    （documentId/displayName/mimeType）递归遍历，目录 `mkdirs`、文件 `openInputStream` 拷贝，
+    `sanitizeFileName` 处理非法字符与 `.`/`..`；取消回 null，失败回 false。
+  - 测试：`test/mobile_files_test.dart` 增 `importDirectory` 参数/异常静默（共 4 测）；
+    `test/mobile_export_test.dart` 状态层增移动端导入循环/重复跳过/取消清理、设置页界面改为
+    验证恢复导入入口并走 SAF（共 9 测）；`test/android_scaffold_test.dart` 增导入相关静态守卫。
+  - 未验证：真机 SAF 树遍历、网盘类 DocumentsProvider、大目录拷贝耗时/空间、重名覆盖；原生拷贝
+    当前不设总量上限，任一文件失败即整体返回 false（与取消同样无提示）。
 - 静态守卫：`test/android_scaffold_test.dart`（平台中立 5 测）锁住应用名、`INTERNET`/`USE_BIOMETRIC` 权限、
   包名/版本继承、分享 intent-filter、`FlutterFragmentActivity` + `mdiary/share` 通道、AppCompat/Core 依赖、
-  `FileProvider` + `res/xml/file_paths.xml`、`mdiary/files` 通道与 SAF/分享实现、release 签名配置回退、
+  `FileProvider` + `res/xml/file_paths.xml`、`mdiary/files` 通道与 SAF 导入/导出/分享实现、release 签名配置回退、
   AGP 9.1.1 与 `-Xmx4G` jvmargs、`scripts/package_android.sh` 关键步骤、wrapper 入库与 `.metadata` 五平台条目
   （`flutter create` 曾覆盖 `.metadata` 只剩 root+android，已手动补回）。
 - 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档真机触控实测、触摸交互、
-  SAF 导出/系统分享真机表现、分享接收、触屏首发四项（§11.4）真机表现；正式 release keystore 配置、
+  SAF 导出/系统分享/SAF 导入真机表现、分享接收、触屏首发四项（§11.4）真机表现；正式 release keystore 配置、
   真机安装与升级覆盖、AAB 上架校验；见 `docs/project.md` §11.3/§11.4 与 §12.3 队列。
 
 ### Linux API Key 存储（libsecret / gnome-keyring）

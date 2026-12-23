@@ -89,6 +89,10 @@ void main() {
     expect(activity, contains('DocumentsContract.createDocument'));
     expect(activity, contains('FileProvider.getUriForFile'));
     expect(activity, contains('exportDirectory'));
+    expect(activity, contains('importDirectory'));
+    expect(activity, contains('copyTreeToDirectory'));
+    expect(activity, contains('buildChildDocumentsUriUsingTree'));
+    expect(activity, contains('sanitizeFileName'));
     expect(activity, contains('shareFile'));
     final styles = read('android/app/src/main/res/values/styles.xml');
     expect(styles, contains('Theme.AppCompat.DayNight.NoActionBar'));

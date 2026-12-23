@@ -133,6 +133,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
     BiometricCheck? biometricCheck,
     BiometricAvailability? biometricAvailable,
     SafDirectoryExporter? safDirectoryExporter,
+    SafDirectoryImporter? safDirectoryImporter,
     SystemFileSharer? systemFileSharer,
     this.ragEmbedder,
     this.ragSummarizerOverride,
@@ -151,6 +152,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
        _biometricCheck = biometricCheck ?? authenticateBiometricPrompt,
        _biometricAvailable = biometricAvailable ?? deviceBiometricAvailable,
        _safDirectoryExporter = safDirectoryExporter ?? exportDirectoryToSaf,
+       _safDirectoryImporter = safDirectoryImporter ?? importDirectoryFromSaf,
        _systemFileSharer = systemFileSharer ?? shareFileWithSystem,
        revisionRepo = revisionRepository ?? RevisionRepository(db),
        tagRepo = tagRepository ?? TagRepository(db) {
@@ -1274,6 +1276,7 @@ class AppState extends ChangeNotifier implements LibraryHost {
   final BiometricCheck _biometricCheck;
   final BiometricAvailability _biometricAvailable;
   final SafDirectoryExporter _safDirectoryExporter;
+  final SafDirectoryImporter _safDirectoryImporter;
   final SystemFileSharer _systemFileSharer;
 
   /// 数据根目录（设置页展示/打开用）。由 main 注入，UI 不直接依赖全局 AppPaths。
@@ -2386,12 +2389,19 @@ class AppState extends ChangeNotifier implements LibraryHost {
 
   /// 移动端导出暂存目录：写进 app 沙盒下的隐藏目录，交给 SAF/系统分享后再清理。
   /// 不直接用 dataRootPath 根目录，避免暂存文件混进用户数据目录。
-  Future<Directory> _createExportStagingDir(String label) async {
+  Future<Directory> _createExportStagingDir(String label) =>
+      _createStagingDir('.export_staging', label);
+
+  /// 移动端导入暂存目录：原生 SAF 把选中的目录树拷进来，解析入库后清理。
+  Future<Directory> _createImportStagingDir(String label) =>
+      _createStagingDir('.import_staging', label);
+
+  Future<Directory> _createStagingDir(String bucket, String label) async {
     final base = dataRootPath.trim().isEmpty
         ? Directory.systemTemp.path
         : dataRootPath;
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final dir = Directory(p.join(base, '.export_staging', '${label}_$stamp'));
+    final dir = Directory(p.join(base, bucket, '${label}_$stamp'));
     await dir.create(recursive: true);
     return dir;
   }
@@ -2557,9 +2567,26 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }
 
   Future<ImportResult?> importLibrary() async {
-    // 从目录导入依赖本地文件路径；移动端 content:// 目录树需原生 SAF 导入通道，
-    // 当前版本在移动端不提供该入口（设置页同步隐藏）。
-    if (isMobilePlatform()) return null;
+    if (isMobilePlatform()) {
+      // Android/iOS 的目录选择器返回 content:// 树 URI，无法直接当本地路径读；
+      // 先经原生 SAF 通道把目录树拷进沙盒暂存目录，再走同一套 .md 解析入库。
+      final staging = await _createImportStagingDir('library');
+      try {
+        final ok = await _safDirectoryImporter(
+          staging.path,
+          title: '选择包含 .md 的目录',
+        );
+        if (!ok) return null;
+        final result = await markdownIo.importDirectory(
+          staging.path,
+          deviceId: deviceId,
+        );
+        await refresh();
+        return result;
+      } finally {
+        await _cleanupStagingDir(staging);
+      }
+    }
     final dir = await pickDirectory(title: '选择包含 .md 的目录');
     if (dir == null) return null;
     final result = await markdownIo.importDirectory(dir, deviceId: deviceId);

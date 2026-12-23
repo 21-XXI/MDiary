@@ -446,25 +446,27 @@ class SettingsPage extends StatelessWidget {
                     }
                   },
                 ),
-                if (!mobile) ...<Widget>[
-                  const Divider(height: 1),
-                  ListTile(
-                    leading: const Icon(Icons.file_upload_outlined),
-                    title: const Text('从目录导入 .md'),
-                    subtitle: const Text('递归扫描目录；相同正文 + 日期视为重复并跳过'),
-                    onTap: () async {
-                      final result = await state.importLibrary();
-                      if (result == null || !context.mounted) return;
-                      final errors = result.errors.isEmpty
-                          ? ''
-                          : '，${result.errors.length} 个文件失败';
-                      _snack(
-                        context,
-                        '导入 ${result.imported} 篇，跳过重复 ${result.skipped} 篇$errors',
-                      );
-                    },
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.file_upload_outlined),
+                  title: const Text('从目录导入 .md'),
+                  subtitle: Text(
+                    mobile
+                        ? '选择系统文件目录，递归导入其中全部 .md；重复内容跳过'
+                        : '递归扫描目录；相同正文 + 日期视为重复并跳过',
                   ),
-                ],
+                  onTap: () async {
+                    final result = await state.importLibrary();
+                    if (result == null || !context.mounted) return;
+                    final errors = result.errors.isEmpty
+                        ? ''
+                        : '，${result.errors.length} 个文件失败';
+                    _snack(
+                      context,
+                      '导入 ${result.imported} 篇，跳过重复 ${result.skipped} 篇$errors',
+                    );
+                  },
+                ),
               ],
             ),
           ),

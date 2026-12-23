@@ -21,9 +21,11 @@ import java.io.File
  * - onShare：热启动（singleTop + onNewIntent）时由原生主动推给 Dart。
  * 文本直接回传，content:// 文件流拷进 cacheDir/incoming_share（≤100MB）后回传本地路径。
  *
- * MethodChannel("mdiary/files") 负责移动端导出（§11.3）：
+ * MethodChannel("mdiary/files") 负责移动端导入导出（§11.3）：
  * - exportDirectory：ACTION_OPEN_DOCUMENT_TREE 选目录后，用 DocumentsContract 递归把
  *   沙盒暂存目录里的 .md / assets/ / .zip 写入 SAF 目录树；
+ * - importDirectory：ACTION_OPEN_DOCUMENT_TREE 选目录后，用 DocumentsContract 递归把
+ *   目录树里的文件拷进应用沙盒的暂存目录，交给 Dart 侧解析 .md 入库；
  * - shareFile：把导出 .md 拷进 cacheDir/share_out，经 FileProvider 生成 content://，
  *   调起 ACTION_SEND 系统分享面板。
  */
@@ -62,10 +64,12 @@ class MainActivity : FlutterFragmentActivity() {
         }
         Thread {
             val outcome = try {
-                if (mode == "export" && source != null) {
-                    copyDirectoryToTree(File(source), treeUri)
-                } else {
-                    null
+                when {
+                    mode == "export" && source != null ->
+                        copyDirectoryToTree(File(source), treeUri)
+                    mode == "import" && source != null ->
+                        copyTreeToDirectory(treeUri, File(source))
+                    else -> null
                 }
             } catch (_: Exception) {
                 false
@@ -115,6 +119,39 @@ class MainActivity : FlutterFragmentActivity() {
                     pendingSafResult = result
                     pendingSafMode = "export"
                     pendingSafSource = source
+                    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                        )
+                    }
+                    try {
+                        safTreeLauncher.launch(picker)
+                    } catch (error: Exception) {
+                        pendingSafResult = null
+                        pendingSafMode = null
+                        pendingSafSource = null
+                        result.error("PICKER_FAILED", error.message, null)
+                    }
+                }
+                "importDirectory" -> {
+                    val target = call.argument<String>("targetDir")
+                    if (target.isNullOrBlank() || File(target).isFile) {
+                        result.error(
+                            "INVALID_TARGET",
+                            "targetDir is not a directory",
+                            null,
+                        )
+                        return@setMethodCallHandler
+                    }
+                    if (pendingSafResult != null) {
+                        result.error("BUSY", "another directory picker is open", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingSafResult = result
+                    pendingSafMode = "import"
+                    pendingSafSource = target
                     val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                         addFlags(
                             Intent.FLAG_GRANT_READ_URI_PERMISSION or
@@ -304,6 +341,91 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         return true
+    }
+
+    private fun copyTreeToDirectory(treeUri: Uri, targetDir: File): Boolean {
+        return try {
+            val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+            copyTreeChildren(treeUri, rootId, targetDir)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun copyTreeChildren(
+        treeUri: Uri,
+        parentDocumentId: String,
+        targetDir: File,
+    ): Boolean {
+        if (!targetDir.exists() && !targetDir.mkdirs()) return false
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            parentDocumentId,
+        )
+        val children = mutableListOf<Triple<String, String, String>>()
+        try {
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            contentResolver.query(childrenUri, projection, null, null, null)
+                ?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0)
+                        val name = cursor.getString(1)
+                        val mime = cursor.getString(2) ?: ""
+                        if (!id.isNullOrBlank() && !name.isNullOrBlank()) {
+                            children.add(Triple(id, name, mime))
+                        }
+                    }
+                }
+        } catch (_: Exception) {
+            return false
+        }
+        for ((documentId, displayName, mime) in children) {
+            val safeName = sanitizeFileName(displayName)
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                if (!copyTreeChildren(
+                        treeUri,
+                        documentId,
+                        File(targetDir, safeName),
+                    )
+                ) {
+                    return false
+                }
+            } else {
+                val documentUri = DocumentsContract.buildDocumentUriUsingTree(
+                    treeUri,
+                    documentId,
+                )
+                val target = File(targetDir, safeName)
+                try {
+                    val input = contentResolver.openInputStream(documentUri)
+                        ?: return false
+                    input.use { stream ->
+                        target.outputStream().use { output ->
+                            stream.copyTo(output, 64 * 1024)
+                        }
+                    }
+                } catch (_: Exception) {
+                    target.delete()
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .trim()
+        return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            "_"
+        } else {
+            cleaned
+        }
     }
 
     private fun mimeTypeForName(name: String): String {
