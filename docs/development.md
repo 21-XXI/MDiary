@@ -235,14 +235,26 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
   - 内置 llama 引擎：`llamaEngineSupportedOnPlatform('android'|'ios') == false`，`preflight` 直接返回
     「移动端（android/ios）不提供内置 llama 引擎…」；`llamaBackendChainLabel/PlatformNote` 补移动端文案。
   - `secretStorageLabel` 补 `android` → `Android Keystore`、`ios` → `iOS 钥匙串（Keychain）`。
-  - 未做/待真机：响应式三档断点与触摸交互、`AppPaths` 沙箱真实读写/Keystore 往返、相册/拍照/SAF 导出/分享接收、
+  - 未做/待真机：触摸交互、`AppPaths` 沙箱真实读写/Keystore 往返、相册/拍照/SAF 导出/分享接收、
     Android 字体候选按平台细分（当前仍显示桌面候选，缺失时回落系统字体）。
+- 响应式三档断点（2026-12-23 落地，§11.2）：
+  - 新增 `lib/ui/responsive.dart`：`LayoutWidth.{compact,medium,expanded}`、`layoutWidthFor(width)`
+    （`<600dp` 紧凑、`600–840dp` 中等、`>840dp` 扩展）、`mediumListPaneWidth`（窗口 38%，夹 240–320）、断点常量。
+  - `home_page.dart` 按档位切换：compact 单栏（列表页 ↔ 编辑器整页切换，`compact-list-pane` / `compact-editor-pane`；
+    `PopScope` 拦截系统返回键先回列表；日历 + 三级导航收进左侧 `Drawer`）；medium 两栏（`medium-list-pane` 列表 +
+    编辑器，日历 + 三级导航收进 `endDrawer`，不显示 Agent 栏）；expanded 维持原桌面三栏与 Agent 栏。compact/medium
+    列表页头部新增「日历与三级导航」抽屉按钮；列表点条目、新建、星图/RAG 带回落、搜索命中子笔记在 compact 自动进入编辑页。
+  - `entry_editor_page.dart`：新增可选 `onBack`，非空时主笔记工具栏与子笔记头部显示 `editor-back-to-list`
+    返回按钮；桌面/两栏为 null 不显示（既有界面不变）。
+  - 测试：新增 `test/responsive_test.dart`（5 测：纯函数边界与列宽 2 测 + 360x720 紧凑 / 800x700 中等 /
+    1280x820 扩展 3 个 widget 用例，覆盖抽屉、列表↔编辑切换、系统返回键、无溢出）；`ai_assistant_test.dart`
+    桌面用例显式设 1280x820 视口（flutter_test 默认 800x600 属中等档，无 Agent 栏）。
 - release 签名：`android/app/build.gradle.kts` 的 release 暂时沿用 debug 签名（能出可安装包），
   正式分发的 keystore + `key.properties` 待做；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。
 - 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET` 权限、包名/版本继承、
   AGP 9.1.1 与 `-Xmx4G` jvmargs、wrapper 入库与 `.metadata` 五平台条目（`flutter create` 曾覆盖 `.metadata`
   只剩 root+android，已手动补回）。
-- 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档布局、触摸交互、SAF 导出/分享接收、
+- 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档真机触控实测、触摸交互、SAF 导出/分享接收、
   触屏首发四项（§11.4）都还没开始；release 签名与 release/AAB 构建待做；见 `docs/project.md` §11.3/§11.4 与
   §12.3 队列。
 

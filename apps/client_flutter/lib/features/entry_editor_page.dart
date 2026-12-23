@@ -34,10 +34,15 @@ class EntryEditorPage extends StatefulWidget {
     this.activeChildId,
     this.onSelectLevel,
     this.onOpenEntry,
+    this.onBack,
   });
 
   final AppState state;
   final Entry entry;
+
+  /// 紧凑布局（<600dp）下的「返回列表」回调：非空时工具栏左侧显示返回按钮。
+  /// 桌面/两栏布局为 null，不显示该按钮。
+  final VoidCallback? onBack;
 
   /// 就地显示的子笔记 id（来自左栏三级导航）；null = 主笔记。
   final String? activeChildId;
@@ -690,6 +695,14 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
           padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
           child: Row(
             children: <Widget>[
+              if (widget.onBack != null)
+                IconButton(
+                  key: const Key('editor-back-to-list'),
+                  tooltip: '返回列表',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onBack,
+                  icon: const Icon(Icons.arrow_back),
+                ),
               TextButton.icon(
                 onPressed: () => widget.onSelectLevel?.call(null),
                 icon: const Icon(Icons.arrow_back, size: 16),
@@ -938,28 +951,42 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
     final theme = Theme.of(context);
     return Padding(
       key: const Key('editor-toolbar'),
-      padding: const EdgeInsets.fromLTRB(20, 10, 12, 6),
+      padding: EdgeInsets.fromLTRB(widget.onBack != null ? 4 : 20, 10, 12, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Focus(
-            onKeyEvent: (node, event) =>
-                _handleFieldKeys(node, event, _titleController),
-            child: TextField(
-              key: const Key('editor-title'),
-              controller: _titleController,
-              focusNode: _titleFocus,
-              onChanged: _onTitleChanged,
-              textInputAction: TextInputAction.next,
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w700,
+          Row(
+            children: <Widget>[
+              if (widget.onBack != null)
+                IconButton(
+                  key: const Key('editor-back-to-list'),
+                  tooltip: '返回列表',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onBack,
+                  icon: const Icon(Icons.arrow_back),
+                ),
+              Expanded(
+                child: Focus(
+                  onKeyEvent: (node, event) =>
+                      _handleFieldKeys(node, event, _titleController),
+                  child: TextField(
+                    key: const Key('editor-title'),
+                    controller: _titleController,
+                    focusNode: _titleFocus,
+                    onChanged: _onTitleChanged,
+                    textInputAction: TextInputAction.next,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                    decoration: const InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      hintText: '标题（可留空，导出时取正文首行）',
+                    ),
+                  ),
+                ),
               ),
-              decoration: const InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: '标题（可留空，导出时取正文首行）',
-              ),
-            ),
+            ],
           ),
           const SizedBox(height: 6),
           // 用 Wrap 而不是 Row：窗口收窄时模式切换与操作按钮自动换行，不会溢出
@@ -1057,9 +1084,7 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                         PopupMenuItem<String>(
                           value: 'redo',
                           enabled: _undoTarget.canRedo,
-                          child: Text(
-                            '重做（${primaryShortcutLabel('Shift+Z')}）',
-                          ),
+                          child: Text('重做（${primaryShortcutLabel('Shift+Z')}）'),
                         ),
                         const PopupMenuDivider(),
                         PopupMenuItem<String>(

@@ -59,7 +59,7 @@ Windows 16GB 下同样够用。
     `sdk.dir=/home/dev/android-sdk`、`flutter.versionName=1.0.0`、`flutter.versionCode=18`。
 - Windows 本地（bump 后）：`pwsh -NoProfile -File scripts/verify.ps1 -Local` → analyze 0 issue，**682 测试全过**，
   `pubspec.lock` 无改动。
-- 同步 Arch 后：`android_scaffold_test` 等平台中立测试待同步记录（见提交后同步输出）。
+- 同步 Arch 后（2026-12-23 回填）：平台中立测试 11 通过；`flutter analyze` 68 条既有 SDK deprecation info（0 error）；`flutter build apk --debug --no-tree-shake-icons` 671.7s 成功，`app-debug.apk` 169,065,602 字节（versionCode 18）。
 
 ## 回滚
 

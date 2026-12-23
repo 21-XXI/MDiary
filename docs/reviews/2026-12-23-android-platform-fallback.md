@@ -69,7 +69,7 @@
   `flutter test test/mobile_platform_test.dart test/platform_branches_test.dart` 10 通过；
   `app_widget_test --plain-name "Android："` 1 通过；bump 后 `pwsh -NoProfile -File scripts/verify.ps1 -Local`
   → analyze 0 issue，**全量测试 689 通过**（基线 682 + mobile_platform 6 + app_widget 新增 1）。
-- Arch 同步后：平台中立测试（mobile_platform + platform_branches 等）与 `flutter build apk --debug` 重新构建结果见同步记录。
+- Arch 同步后（2026-12-23 回填）：平台中立测试 17 通过（mobile_platform 6 + platform_branches 4 + android_scaffold 4 + macos_menu_xib 3）；`flutter analyze` 68 条既有 SDK deprecation info；重建 `app-debug.apk` 56.1s 成功，169,066,610 字节（sha256 `fc85abcca3383bc645c48f559382a95b9116f97d1e74fe92e254e9acb6cd3749`，versionCode 20 / versionName 1.0.0）。
 
 ## 回滚
 

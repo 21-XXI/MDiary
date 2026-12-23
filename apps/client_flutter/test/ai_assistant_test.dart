@@ -42,6 +42,7 @@ void desktopTestWidgets(
     }
   }, skip: skip);
 }
+
 void main() {
   final dll = _locateSqlite3();
   if (dll != null) {
@@ -208,6 +209,12 @@ void main() {
       dataRootPath: sandbox.path,
     );
     await state.bootstrap();
+    // 响应式断点：>840dp 才是桌面三栏（Agent 栏只在 expanded 显示），
+    // 这里给桌面尺寸的测试视口。
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     // AppScope 必须在 MaterialApp 外（与 MDiaryApp 一致），push 路由才在 scope 内。
     await tester.pumpWidget(
       AppScope(

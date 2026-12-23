@@ -12,6 +12,7 @@ import '../data/models.dart';
 import '../state/app_scope.dart';
 import '../state/app_state.dart';
 import '../ui/month_calendar.dart';
+import '../ui/responsive.dart';
 import '../ui/widgets.dart';
 import 'assistant/assistant_panel.dart';
 import 'entry_editor_page.dart';
@@ -32,8 +33,12 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   AppLifecycleListener? _lifecycleListener;
   AppState? _boundState;
+
+  /// 紧凑单栏（<600dp）下是否处于编辑器页；false = 列表页。
+  bool _compactEditorOpen = false;
 
   /// Agent 助手从右侧独立一栏展开（可折叠）；收起时右缘留一条细栏做入口。
   bool _showAssistant = false;
@@ -140,87 +145,132 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (mounted) state.setEditorZen(false);
       });
     }
-    return Scaffold(
-      body: Focus(
-        autofocus: true,
-        onKeyEvent: _handleKeyEvent,
-        child: Column(
-          children: <Widget>[
-            if (state.dataRootNotice != null) _DataRootNoticeBar(state: state),
-            Expanded(
-              child: Row(
-                children: <Widget>[
-                  // 专注模式下把左栏收成 0 宽，而不是从 children 里删掉：
-                  // 同层增删会让 Row 后面的子树重建，编辑器的滚动控制器会
-                  // 短暂挂到两个 Scrollable 上（debug 下直接断言失败）。
-                  SizedBox(
-                    key: const Key('left-pane'),
-                    width: state.editorZen ? 0 : _leftPaneWidth(context),
-                    child: state.editorZen
-                        ? null
-                        : _buildLeftPane(context, state),
-                  ),
-                  if (state.editorZen)
-                    const VerticalDivider(width: 0)
-                  else
-                    _PaneGrip(
-                      onDrag: (dx) => setState(() {
-                        _leftWidth =
-                            (_leftWidth ?? _leftPaneWidth(context)) + dx;
-                      }),
-                      onEnd: () =>
-                          _savePaneWidth('pane_left_width', _leftWidth),
-                    ),
-                  Expanded(child: _buildContentPane(context, state)),
-                  // Agent 是右侧独立一栏（可折叠）；收起时右缘细栏保留入口。
-                  // 移动端隐藏 RAG / agent（§11.3），右栏整块不出现。
-                  if (!isMobilePlatform()) ...<Widget>[
-                    if (_showAssistant) ...<Widget>[
-                      if (state.editorZen)
-                        const VerticalDivider(width: 0)
-                      else
-                        _PaneGrip(
-                          onDrag: (dx) => setState(() {
-                            _assistantWidth =
-                                (_assistantWidth ??
-                                    _assistantPaneWidth(context)) -
-                                dx;
-                          }),
-                          onEnd: () => _savePaneWidth(
-                            'pane_assistant_width',
-                            _assistantWidth,
-                          ),
-                        ),
-                      SizedBox(
-                        key: const Key('assistant-pane'),
-                        width: state.editorZen ? 0 : _assistantPaneWidth(context),
-                        child: state.editorZen
-                            ? null
-                            : AssistantPanel(
-                                onClose: () =>
-                                    setState(() => _showAssistant = false),
-                              ),
-                      ),
-                    ] else ...<Widget>[
-                      VerticalDivider(width: state.editorZen ? 0 : 1),
-                      SizedBox(
-                        width: state.editorZen ? 0 : 36,
-                        child: state.editorZen
-                            ? null
-                            : _AgentRail(
-                                onOpen: () =>
-                                    setState(() => _showAssistant = true),
-                              ),
-                      ),
-                    ],
-                  ],
-                ],
+    final layout = layoutWidthFor(MediaQuery.sizeOf(context).width);
+    final compact = layout == LayoutWidth.compact;
+    final medium = layout == LayoutWidth.medium;
+    final compactEditorVisible =
+        compact && _compactEditorOpen && state.selected != null;
+    // 单栏编辑页拦截系统返回键（Android）：先回列表，而不是直接退出应用。
+    return PopScope(
+      canPop: !compactEditorVisible,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop || !compactEditorVisible) return;
+        unawaited(state.flushNow());
+        setState(() {
+          _compactEditorOpen = false;
+          _activeChildId = null;
+        });
+      },
+      child: Scaffold(
+        key: _scaffoldKey,
+        // 单栏：日历/三级导航收左抽屉；两栏：收右侧抽屉（§11.2）。
+        drawer: compact
+            ? _buildSideDrawer(context, state, compact: true)
+            : null,
+        endDrawer: medium
+            ? _buildSideDrawer(context, state, compact: false)
+            : null,
+        body: Focus(
+          autofocus: true,
+          onKeyEvent: _handleKeyEvent,
+          child: Column(
+            children: <Widget>[
+              if (state.dataRootNotice != null)
+                _DataRootNoticeBar(state: state),
+              Expanded(child: _buildBody(context, state, layout)),
+            ],
+          ),
+        ),
+        bottomNavigationBar: _StatusBar(state: state),
+      ),
+    );
+  }
+
+  /// 按三档宽度切换主体布局：
+  /// expanded 复用桌面三栏；medium 列表 + 编辑器两栏；compact 列表 ↔ 编辑器整页切换。
+  Widget _buildBody(BuildContext context, AppState state, LayoutWidth layout) {
+    if (layout == LayoutWidth.compact) {
+      if (_compactEditorOpen && state.selected != null) {
+        return KeyedSubtree(
+          key: const Key('compact-editor-pane'),
+          child: _buildContentPane(context, state, compact: true),
+        );
+      }
+      return KeyedSubtree(
+        key: const Key('compact-list-pane'),
+        child: _buildListPane(context, state, compact: true),
+      );
+    }
+    if (layout == LayoutWidth.medium) {
+      return Row(
+        children: <Widget>[
+          SizedBox(
+            key: const Key('medium-list-pane'),
+            width: mediumListPaneWidth(MediaQuery.sizeOf(context).width),
+            child: _buildListPane(context, state, compact: false),
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(child: _buildContentPane(context, state)),
+        ],
+      );
+    }
+    return Row(
+      children: <Widget>[
+        // 专注模式下把左栏收成 0 宽，而不是从 children 里删掉：
+        // 同层增删会让 Row 后面的子树重建，编辑器的滚动控制器会
+        // 短暂挂到两个 Scrollable 上（debug 下直接断言失败）。
+        SizedBox(
+          key: const Key('left-pane'),
+          width: state.editorZen ? 0 : _leftPaneWidth(context),
+          child: state.editorZen ? null : _buildLeftPane(context, state),
+        ),
+        if (state.editorZen)
+          const VerticalDivider(width: 0)
+        else
+          _PaneGrip(
+            onDrag: (dx) => setState(() {
+              _leftWidth = (_leftWidth ?? _leftPaneWidth(context)) + dx;
+            }),
+            onEnd: () => _savePaneWidth('pane_left_width', _leftWidth),
+          ),
+        Expanded(child: _buildContentPane(context, state)),
+        // Agent 是右侧独立一栏（可折叠）；收起时右缘细栏保留入口。
+        // 移动端隐藏 RAG / agent（§11.3），右栏整块不出现。
+        if (!isMobilePlatform()) ...<Widget>[
+          if (_showAssistant) ...<Widget>[
+            if (state.editorZen)
+              const VerticalDivider(width: 0)
+            else
+              _PaneGrip(
+                onDrag: (dx) => setState(() {
+                  _assistantWidth =
+                      (_assistantWidth ?? _assistantPaneWidth(context)) - dx;
+                }),
+                onEnd: () =>
+                    _savePaneWidth('pane_assistant_width', _assistantWidth),
               ),
+            SizedBox(
+              key: const Key('assistant-pane'),
+              width: state.editorZen ? 0 : _assistantPaneWidth(context),
+              child: state.editorZen
+                  ? null
+                  : AssistantPanel(
+                      onClose: () => setState(() => _showAssistant = false),
+                    ),
+            ),
+          ] else ...<Widget>[
+            VerticalDivider(width: state.editorZen ? 0 : 1),
+            SizedBox(
+              width: state.editorZen ? 0 : 36,
+              child: state.editorZen
+                  ? null
+                  : _AgentRail(
+                      onOpen: () => setState(() => _showAssistant = true),
+                    ),
             ),
           ],
-        ),
-      ),
-      bottomNavigationBar: _StatusBar(state: state),
+        ],
+      ],
     );
   }
 
@@ -291,6 +341,101 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ───────────────────────────── 左栏 ─────────────────────────────
 
+  /// 单栏/两栏下的「列表」页：头部（搜索/筛选）+ 全部日记列表（按日期分组）。
+  Widget _buildListPane(
+    BuildContext context,
+    AppState state, {
+    required bool compact,
+  }) {
+    return Column(
+      children: <Widget>[
+        _buildHeader(context, state, compact: compact, showNavButton: true),
+        const Divider(height: 1),
+        Expanded(child: _buildEntryList(context, state, compact: compact)),
+      ],
+    );
+  }
+
+  void _openSideDrawer({required bool compact}) {
+    final scaffold = _scaffoldKey.currentState;
+    if (scaffold == null) return;
+    if (compact) {
+      scaffold.openDrawer();
+    } else {
+      scaffold.openEndDrawer();
+    }
+  }
+
+  /// 侧抽屉：月历 + 三级导航。单栏/两栏共用；点日期或层级后按需收起并进入编辑。
+  Widget _buildSideDrawer(
+    BuildContext context,
+    AppState state, {
+    required bool compact,
+  }) {
+    return Drawer(
+      width: 320,
+      child: SafeArea(
+        child: Column(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '日历与三级导航',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Flexible(
+              child: SingleChildScrollView(
+                child: MonthCalendar(
+                  month: state.calendarMonth,
+                  selectedDate: state.selectedDate,
+                  markedDates: state.markedDates,
+                  today: DateTime.now(),
+                  onSelect: (day) async {
+                    final navigator = Navigator.of(context);
+                    await state.selectDay(day);
+                    if (!mounted) return;
+                    navigator.pop();
+                    if (compact) {
+                      setState(() => _compactEditorOpen = true);
+                    }
+                  },
+                  onMonthChanged: state.showMonth,
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: LevelTree(
+                state: state,
+                activeChildId: _activeChildId,
+                onSelect: (id) {
+                  setState(() => _activeChildId = id);
+                  if (compact) {
+                    Navigator.of(context).pop();
+                    setState(() => _compactEditorOpen = true);
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   /// 左栏：月历 + 三级导航常驻；搜索/筛选时临时切成结果列表，清空后回到导航。
   Widget _buildLeftPane(BuildContext context, AppState state) {
     final searching =
@@ -340,7 +485,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildHeader(BuildContext context, AppState state) {
+  Widget _buildHeader(
+    BuildContext context,
+    AppState state, {
+    bool compact = false,
+    bool showNavButton = false,
+  }) {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
@@ -352,6 +502,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             spacing: 6,
             runSpacing: 6,
             children: <Widget>[
+              if (showNavButton)
+                _HeaderIconButton(
+                  tooltip: '日历与三级导航',
+                  onPressed: () => _openSideDrawer(compact: compact),
+                  icon: const Icon(Icons.calendar_month_outlined),
+                ),
               _HeaderIconButton(
                 tooltip: '星图',
                 onPressed: _openStarMap,
@@ -404,7 +560,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
               isDense: true,
-              hintText: '搜索标题、正文或标签（${primaryShortcutLabel('F')}）',
+              hintText: compact
+                  ? '搜索标题、正文或标签'
+                  : '搜索标题、正文或标签（${primaryShortcutLabel('F')}）',
               hintStyle: theme.textTheme.bodySmall,
               prefixIcon: const Icon(Icons.search, size: 18),
               prefixIconConstraints: const BoxConstraints(minWidth: 36),
@@ -535,7 +693,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _FilterChip(
                   label: '置顶',
                   selected: state.onlyPinned,
-                  onTap: () => state.setAttributeFilters(pinned: !state.onlyPinned),
+                  onTap: () =>
+                      state.setAttributeFilters(pinned: !state.onlyPinned),
                 ),
                 _FilterChip(
                   label: '有附件',
@@ -547,8 +706,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _FilterChip(
                   label: '有子笔记',
                   selected: state.onlyWithNotes,
-                  onTap: () =>
-                      state.setAttributeFilters(withNotes: !state.onlyWithNotes),
+                  onTap: () => state.setAttributeFilters(
+                    withNotes: !state.onlyWithNotes,
+                  ),
                 ),
                 for (final tag in tags)
                   _FilterChip(
@@ -593,7 +753,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildEntryList(BuildContext context, AppState state) {
+  Widget _buildEntryList(
+    BuildContext context,
+    AppState state, {
+    bool compact = false,
+  }) {
     final entries = state.entries;
     if (entries.isEmpty) {
       final filtered =
@@ -657,10 +821,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           tags: state.tagsOf(entry.id),
           query: state.query,
           previewNoteName: noteHit?.filename,
-          previewNoteText: noteHit == null ? null : state.attachmentText(noteHit),
+          previewNoteText: noteHit == null
+              ? null
+              : state.attachmentText(noteHit),
           onTap: () {
             if (noteHit == null) {
               state.select(entry);
+              if (compact) setState(() => _compactEditorOpen = true);
               return;
             }
             // 命中来自子笔记：切到当天主笔记，并就地打开命中的那篇子笔记。
@@ -670,6 +837,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               setState(() {
                 _activeChildEntryId = entry.id;
                 _activeChildId = noteHit.id;
+                if (compact) _compactEditorOpen = true;
               });
             }());
           },
@@ -721,7 +889,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   // ───────────────────────────── 右栏 ─────────────────────────────
 
-  Widget _buildContentPane(BuildContext context, AppState state) {
+  Widget _buildContentPane(
+    BuildContext context,
+    AppState state, {
+    bool compact = false,
+  }) {
     final selected = state.selected;
     if (selected == null) {
       return const EmptyState(
@@ -735,6 +907,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       state: state,
       entry: selected,
       activeChildId: _activeChildId,
+      onBack: compact
+          ? () {
+              unawaited(state.flushNow());
+              setState(() {
+                _compactEditorOpen = false;
+                _activeChildId = null;
+              });
+            }
+          : null,
       onSelectLevel: (id) {
         if (!mounted) return;
         // 切层前把主笔记没落库的正文冲掉，否则子笔记保存时重写的链接会被旧草稿盖回。
@@ -769,6 +950,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (!mounted || entry == null) return;
     await AppScope.of(context).select(entry);
+    if (!mounted) return;
+    if (layoutWidthFor(MediaQuery.sizeOf(context).width) ==
+        LayoutWidth.compact) {
+      setState(() {
+        _activeChildId = null;
+        _compactEditorOpen = true;
+      });
+    }
   }
 
   /// 星图里点日记星 -> 带着那篇回来并选中，直接进入编辑。
@@ -780,6 +969,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final entry = await state.ensureDailyEntry();
     if (!mounted) return;
     await state.select(entry);
+    if (!mounted) return;
+    if (layoutWidthFor(MediaQuery.sizeOf(context).width) ==
+        LayoutWidth.compact) {
+      setState(() => _compactEditorOpen = true);
+    }
   }
 
   Future<void> _openStarMap() async {
@@ -788,6 +982,14 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
     if (!mounted || entry == null) return;
     await AppScope.of(context).select(entry);
+    if (!mounted) return;
+    if (layoutWidthFor(MediaQuery.sizeOf(context).width) ==
+        LayoutWidth.compact) {
+      setState(() {
+        _activeChildId = null;
+        _compactEditorOpen = true;
+      });
+    }
   }
 }
 
