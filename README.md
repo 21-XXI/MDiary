@@ -5,7 +5,7 @@
 **本地优先的 Markdown 日记 · 个人知识库 · 内置本地 AI**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#下载与安装)
-[![Version](https://img.shields.io/badge/version-1.0.0.17-green)](https://github.com/21-XXI/MDiary/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0.18-green)](https://github.com/21-XXI/MDiary/releases)
 [![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)](https://flutter.dev)
 
 日记以 **Markdown 明文**保存，本地 SQLite 为唯一真源，附件按内容哈希去重。
@@ -68,7 +68,7 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 
 ## 下载与安装
 
-前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.17）：
+前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.18）：
 
 | 包 | 适合 | 说明 |
 |---|---|---|
@@ -138,6 +138,13 @@ macOS（需在带 Xcode 的 Mac 上；构建/签名实机待验证）：
 bash scripts/fetch-llama-server-macos.sh   # 可选：下载 macOS arm64 版 llama-server（默认 dist/llama-macos，打包时随 .app 带内置引擎）
 bash scripts/package_macos.sh              # 构建 + 重签名（默认 ad-hoc）+ 出 dist/MDiary-<版本>-macos-<架构>.zip 与 .dmg
 bash scripts/package_macos.sh --sign "Developer ID Application: 你的名字 (TEAMID)"  # 对外分发：Developer ID 签名（随后 notarytool 公证）
+```
+
+Android（2026-12-23 起有脚手架；需 JDK 17+ 与 Android SDK / Android Studio，构建环境待装）：
+
+```bash
+cd apps/client_flutter
+flutter build apk --release          # 产物 build/app/outputs/flutter-apk/app-release.apk（暂用 debug 签名，正式签名待做）
 ```
 
 开发细节（目录结构、数据位置、提交规范、构建脚本原理）见

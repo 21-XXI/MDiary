@@ -1,0 +1,14 @@
+/.gradle
+/captures/
+/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+
+# 与 flutter create 默认模板不同：gradlew / gradlew.bat / gradle-wrapper.jar 入库，
+# 保证没装全局 gradle 的机器（CI / 新克隆）也能直接跑 ./gradlew 或 flutter build apk。
+
+# Remember to never publicly share your keystore.
+# See https://flutter.dev/to/reference-keystore
+key.properties
+**/*.keystore
+**/*.jks

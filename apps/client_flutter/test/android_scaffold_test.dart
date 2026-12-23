@@ -1,0 +1,75 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// 静态守卫：Android 脚手架（android/）关键配置不回退（平台中立，Windows 与 Arch 都跑）。
+///
+/// 无 Android SDK 也能跑（直接读仓库文件）。防止以后重新 `flutter create --platforms=android`
+/// 把应用名改回 mdiary、把 INTERNET 权限冲掉、把 gradle wrapper 又忽略掉，或把 .metadata 里的
+/// 其它平台条目覆盖掉（首次生成时就发生过，见 docs/reviews/2026-12-23-android-scaffold.md）。
+void main() {
+  String read(String path) => File(path).readAsStringSync();
+
+  test('AndroidManifest：应用名 MDiary、INTERNET 权限、MainActivity 与 embedding v2', () {
+    final manifest = read('android/app/src/main/AndroidManifest.xml');
+    expect(manifest, contains('android:label="MDiary"'));
+    expect(
+      manifest,
+      contains('<uses-permission android:name="android.permission.INTERNET"/>'),
+    );
+    expect(manifest, contains('android:name=".MainActivity"'));
+    expect(manifest, contains('android:launchMode="singleTop"'));
+    expect(manifest, contains('android:name="flutterEmbedding"'));
+    expect(manifest, contains('android:value="2"'));
+    expect(manifest, contains('android.intent.action.MAIN'));
+    expect(manifest, contains('android.intent.category.LAUNCHER'));
+  });
+
+  test('Gradle：包名与 macOS Bundle ID 一致，版本号来自 pubspec，Kotlin/JVM 17', () {
+    final app = read('android/app/build.gradle.kts');
+    expect(app, contains('namespace = "com.mdiary.mdiary"'));
+    expect(app, contains('applicationId = "com.mdiary.mdiary"'));
+    expect(app, contains('minSdk = flutter.minSdkVersion'));
+    expect(app, contains('targetSdk = flutter.targetSdkVersion'));
+    expect(app, contains('versionCode = flutter.versionCode'));
+    expect(app, contains('versionName = flutter.versionName'));
+    expect(app, contains('JavaVersion.VERSION_17'));
+    expect(app, contains('JvmTarget.JVM_17'));
+    expect(read('android/settings.gradle.kts'), contains('include(":app")'));
+    expect(read('android/build.gradle.kts'), contains('google()'));
+    expect(read('android/build.gradle.kts'), contains('mavenCentral()'));
+    final activity =
+        read('android/app/src/main/kotlin/com/mdiary/mdiary/MainActivity.kt');
+    expect(activity, contains('package com.mdiary.mdiary'));
+    expect(activity, contains('FlutterActivity'));
+  });
+
+  test('Gradle wrapper 入库（不再被 android/.gitignore 忽略）', () {
+    final ignore = read('android/.gitignore');
+    final lines = ignore
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty && !line.startsWith('#'))
+        .toSet();
+    expect(lines.contains('/gradlew'), isFalse, reason: 'gradlew 不应被忽略');
+    expect(lines.contains('/gradlew.bat'), isFalse, reason: 'gradlew.bat 不应被忽略');
+    expect(lines.contains('gradle-wrapper.jar'), isFalse, reason: 'wrapper jar 不应被忽略');
+    expect(lines.contains('/local.properties'), isTrue);
+    expect(lines.contains('key.properties'), isTrue);
+    for (final file in <String>[
+      'android/gradlew',
+      'android/gradlew.bat',
+      'android/gradle/wrapper/gradle-wrapper.jar',
+      'android/gradle/wrapper/gradle-wrapper.properties',
+    ]) {
+      expect(File(file).existsSync(), isTrue, reason: file);
+    }
+  });
+
+  test('.metadata 保留既有平台并新增 android（create 不会覆盖掉 macos/linux/web）', () {
+    final meta = read('.metadata');
+    for (final platform in <String>['root', 'web', 'linux', 'macos', 'android']) {
+      expect(meta, contains('- platform: $platform'), reason: platform);
+    }
+  });
+}

@@ -11,6 +11,7 @@ analyzer:
     - web/**
     - linux/**
     - macos/**
+    - android/**
 
 linter:
   rules:

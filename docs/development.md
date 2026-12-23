@@ -184,6 +184,34 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
     `supportsInPlaceUpdate` / `AppPaths.platformDataDir` 三端分支；`llama_paths_test` 补 macOS preflight 1 测。
 - 尚未验证（需 Mac 真机）：`xcodebuild` 编译 / 签名 / 公证、窗口尺寸与菜单、Keychain（flutter_secure_storage）、
   pasteboard 贴图、desktop_drop 拖拽、Metal 实测与降级、位置记忆文件；窗口位置记忆未实现（桌面仍用同一套）。
+  实机验收项统一登记在 `docs/manual-test-desktop.md`（macOS M1–M19），云端发布门槛/真机验收时打勾回填。
+
+### Android（2026-12-23 起：脚手架已入库，构建环境与真机待装）
+
+- 脚手架：`android/` 由 `flutter create --platforms=android --org com.mdiary --project-name mdiary .` 模板而来，
+  已定制：应用名 `MDiary`（`AndroidManifest.xml`）、`applicationId` / `namespace` = `com.mdiary.mdiary`（与 macOS
+  Bundle ID 一致）、`minSdk = flutter.minSdkVersion`（3.47 为 24）、`targetSdk` / `compileSdk` = 36、
+  `versionCode/versionName` 继承 pubspec 的 `version`（如 `1.0.0+18` → 18 / 1.0.0，每次 `bump.ps1` 自动变）、Kotlin/JVM 17。
+  主 manifest 加了 `INTERNET` 权限（内置 llama 走 127.0.0.1 随机端口同样需要；模型下载/云端模型/检查更新也依赖）。
+- Gradle：`android/gradle/wrapper`（wrapper jar + `gradlew`/`gradlew.bat`）**入库**（与 flutter 模板默认的
+  `android/.gitignore` 不同，已去掉那三行忽略，新克隆没装全局 gradle 也能构建）；`local.properties`、
+  `GeneratedPluginRegistrant.java`、`gradle-wrapper` 缓存、`key.properties`、`*.keystore/*.jks` 不入库。
+  Gradle 9.3.1 + AGP 9.1.0 + Kotlin 2.4.0（模板默认）；`android/gradle.properties` 的 `-Xmx8G` 保持模板值。
+- 插件：`sqlite3_flutter_libs`、`flutter_secure_storage`、`file_picker`、`desktop_drop`、`pasteboard` 都声明了
+  Android 支持（见 `.flutter-plugins-dependencies` 的 `android:` 段），脚手架阶段无需改插件依赖。
+  `desktop_drop` / `pasteboard` 在移动端是否与桌面同语义（§11.3 计划用分享接收替代拖拽/截图粘贴）等真机再核。
+- 构建环境（本机 Windows 与 Arch WSL 目前都**没有** JDK / Android SDK，`flutter doctor` 报
+  `Unable to locate Android SDK`）：
+  - 需 JDK 17+ 与 Android SDK（platform-tools、platforms;android-36、build-tools;36.x）或 Android Studio；
+  - 装好后 `flutter doctor` 的 Android toolchain 应为 ✓；首次构建会下载 Gradle 9.3.1 与 AGP 依赖（数百 MB）；
+  - `flutter build apk --debug` / `flutter build apk --release` → `build/app/outputs/flutter-apk/`；
+    `flutter build appbundle --release` → AAB（商店用）。手机与平板同一 APK（§11.1）。
+- release 签名：`android/app/build.gradle.kts` 的 release 暂时沿用 debug 签名（能出可安装包），
+  正式分发的 keystore + `key.properties` 待做；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。
+- 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET` 权限、包名/版本继承、
+  wrapper 入库与 `.metadata` 五平台条目（`flutter create` 曾覆盖 `.metadata` 只剩 root+android，已手动补回）。
+- 尚未验证：Android SDK 首次构建、APK 安装启动、响应式三档布局、触摸交互、SAF 导出/分享接收、触屏首发四项
+  （§11.4）都还没开始；见 `docs/project.md` §11.3/§11.4 与 §12.3 队列。
 
 ### Linux API Key 存储（libsecret / gnome-keyring）
 
