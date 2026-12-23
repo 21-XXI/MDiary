@@ -5,7 +5,7 @@
 **本地优先的 Markdown 日记 · 个人知识库 · 内置本地 AI**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)](#下载与安装)
-[![Version](https://img.shields.io/badge/version-1.0.0.22-green)](https://github.com/21-XXI/MDiary/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0.23-green)](https://github.com/21-XXI/MDiary/releases)
 [![Flutter](https://img.shields.io/badge/built%20with-Flutter-02569B?logo=flutter)](https://flutter.dev)
 
 日记以 **Markdown 明文**保存，本地 SQLite 为唯一真源，附件按内容哈希去重。
@@ -68,7 +68,7 @@ TODO: 补截图后取消注释（建议放 docs/assets/）
 
 ## 下载与安装
 
-前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.22）：
+前往 **[Releases](https://github.com/21-XXI/MDiary/releases)** 下载最新版（v1.0.0.23）：
 
 | 包 | 适合 | 说明 |
 |---|---|---|
@@ -140,11 +140,12 @@ bash scripts/package_macos.sh              # 构建 + 重签名（默认 ad-hoc�
 bash scripts/package_macos.sh --sign "Developer ID Application: 你的名字 (TEAMID)"  # 对外分发：Developer ID 签名（随后 notarytool 公证）
 ```
 
-Android（2026-12-23 起有脚手架，Arch WSL 已打通 debug 构建；需 JDK 17+ 与 Android SDK 36，包名 `com.mdiary.mdiary`，移动端数据在应用沙箱 `path_provider` 目录；响应式三档：<600dp 单栏列表↔编辑器+抽屉日历/三级导航、600–840dp 两栏、>840dp 桌面三栏；触屏首发四项：系统分享接收追加今日、拍照直入今日、列表右滑置顶/左滑回收站/长按多选批量标签与导出、编辑器底部工具栏吸键盘上方；生物识别/桌面密码应用锁（仅门锁，不加密库文件））：
+Android（2026-12-23 起有脚手架，Arch WSL 已打通 debug 构建；需 JDK 17+ 与 Android SDK 36，包名 `com.mdiary.mdiary`，移动端数据在应用沙箱 `path_provider` 目录；响应式三档：<600dp 单栏列表↔编辑器+抽屉日历/三级导航、600–840dp 两栏、>840dp 桌面三栏；触屏首发四项：系统分享接收追加今日、拍照直入今日、列表右滑置顶/左滑回收站/长按多选批量标签与导出、编辑器底部工具栏吸键盘上方；生物识别/桌面密码应用锁（仅门锁，不加密库文件）；导出分流：单篇/批量/整库经 SAF 写入所选目录，编辑器底部栏可「分享 .md」调系统分享；release 出包用 `bash scripts/package_android.sh`（默认 APK+AAB，正式签名读 `android/key.properties`，缺省回退 debug 签名）：
 
 ```bash
-cd apps/client_flutter
-flutter build apk --release          # 产物 build/app/outputs/flutter-apk/app-release.apk（暂用 debug 签名，正式签名待做）
+bash scripts/package_android.sh                 # release APK + AAB → dist/MDiary-<版本>-android.{apk,aab} + SHA256
+bash scripts/package_android.sh --no-aab        # 只出 APK
+bash scripts/package_android.sh --require-signing  # 必须已配置 android/key.properties 正式签名（keytool 生成 keystore，勿入库）
 ```
 
 开发细节（目录结构、数据位置、提交规范、构建脚本原理）见

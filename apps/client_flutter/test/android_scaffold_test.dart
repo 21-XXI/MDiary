@@ -33,6 +33,17 @@ void main() {
     expect(manifest, contains('android.intent.action.SEND_MULTIPLE'));
     expect(manifest, contains('android:mimeType="*/*"'));
     expect(manifest, contains('android.intent.category.DEFAULT'));
+    expect(manifest, contains('androidx.core.content.FileProvider'));
+    expect(
+      manifest,
+      contains('android:authorities="\${applicationId}.fileprovider"'),
+    );
+    expect(manifest, contains('@xml/file_paths'));
+    final filePaths = read('android/app/src/main/res/xml/file_paths.xml');
+    expect(
+      filePaths,
+      contains('<cache-path name="share_out" path="share_out/"'),
+    );
   });
 
   test('Gradle：包名与 macOS Bundle ID 一致，版本号来自 pubspec，Kotlin/JVM 17', () {
@@ -73,6 +84,12 @@ void main() {
     expect(activity, contains('onShare'));
     expect(activity, contains('onNewIntent'));
     expect(activity, contains('ACTION_SEND_MULTIPLE'));
+    expect(activity, contains('mdiary/files'));
+    expect(activity, contains('ACTION_OPEN_DOCUMENT_TREE'));
+    expect(activity, contains('DocumentsContract.createDocument'));
+    expect(activity, contains('FileProvider.getUriForFile'));
+    expect(activity, contains('exportDirectory'));
+    expect(activity, contains('shareFile'));
     final styles = read('android/app/src/main/res/values/styles.xml');
     expect(styles, contains('Theme.AppCompat.DayNight.NoActionBar'));
     final nightStyles = read(
@@ -80,6 +97,32 @@ void main() {
     );
     expect(nightStyles, contains('Theme.AppCompat.DayNight.NoActionBar'));
     expect(app, contains('androidx.appcompat:appcompat'));
+    expect(app, contains('androidx.core:core'));
+    expect(app, contains('android/key.properties'));
+    expect(app, contains('signingConfigs'));
+    expect(app, contains('hasReleaseSigning'));
+    expect(app, contains('signingConfigs.getByName("debug")'));
+  });
+
+  test('Android 出包脚本：release 构建、签名开关、apksigner/aapt2 校验与 SHA256', () {
+    final script = read('../../scripts/package_android.sh');
+    expect(script, startsWith('#!/usr/bin/env bash'));
+    expect(script, contains('set -euo pipefail'));
+    expect(
+      script,
+      contains('flutter build apk --release --no-tree-shake-icons'),
+    );
+    expect(
+      script,
+      contains('flutter build appbundle --release --no-tree-shake-icons'),
+    );
+    expect(script, contains('--no-aab'));
+    expect(script, contains('--require-signing'));
+    expect(script, contains('android/key.properties'));
+    expect(script, contains('apksigner'));
+    expect(script, contains('aapt2'));
+    expect(script, contains('SHA256SUMS.txt'));
+    expect(script, contains('NAME="MDiary-\$VERSION-android"'));
   });
 
   test('Gradle wrapper 入库（不再被 android/.gitignore 忽略）', () {

@@ -11,6 +11,8 @@ import '../core/app_lock.dart';
 import '../core/app_paths.dart';
 import '../core/biometric_lock.dart';
 import '../core/camera_capture.dart';
+import '../core/mobile_files.dart';
+import '../core/platform_keys.dart';
 import '../core/share_receiver.dart';
 import '../core/bigram.dart';
 import '../core/clipboard_image.dart';
@@ -130,6 +132,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
     CameraCapture? cameraCapture,
     BiometricCheck? biometricCheck,
     BiometricAvailability? biometricAvailable,
+    SafDirectoryExporter? safDirectoryExporter,
+    SystemFileSharer? systemFileSharer,
     this.ragEmbedder,
     this.ragSummarizerOverride,
     this.ragAnswererOverride,
@@ -146,6 +150,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
        _cameraCapture = cameraCapture ?? captureImageFromCamera,
        _biometricCheck = biometricCheck ?? authenticateBiometricPrompt,
        _biometricAvailable = biometricAvailable ?? deviceBiometricAvailable,
+       _safDirectoryExporter = safDirectoryExporter ?? exportDirectoryToSaf,
+       _systemFileSharer = systemFileSharer ?? shareFileWithSystem,
        revisionRepo = revisionRepository ?? RevisionRepository(db),
        tagRepo = tagRepository ?? TagRepository(db) {
     appearance = AppearanceSettings();
@@ -1267,6 +1273,8 @@ class AppState extends ChangeNotifier implements LibraryHost {
   final CameraCapture _cameraCapture;
   final BiometricCheck _biometricCheck;
   final BiometricAvailability _biometricAvailable;
+  final SafDirectoryExporter _safDirectoryExporter;
+  final SystemFileSharer _systemFileSharer;
 
   /// 数据根目录（设置页展示/打开用）。由 main 注入，UI 不直接依赖全局 AppPaths。
   @override
@@ -2376,15 +2384,93 @@ class AppState extends ChangeNotifier implements LibraryHost {
     null => '',
   };
 
+  /// 移动端导出暂存目录：写进 app 沙盒下的隐藏目录，交给 SAF/系统分享后再清理。
+  /// 不直接用 dataRootPath 根目录，避免暂存文件混进用户数据目录。
+  Future<Directory> _createExportStagingDir(String label) async {
+    final base = dataRootPath.trim().isEmpty
+        ? Directory.systemTemp.path
+        : dataRootPath;
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final dir = Directory(p.join(base, '.export_staging', '${label}_$stamp'));
+    await dir.create(recursive: true);
+    return dir;
+  }
+
+  Future<void> _cleanupStagingDir(Directory dir) async {
+    try {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    } on FileSystemException {
+      // 暂存清理失败不影响导出结果。
+    }
+  }
+
+  Entry _requireFreshEntry(Entry entry) {
+    final fresh = entryRepo.findById(entry.id);
+    if (fresh == null || fresh.isDeleted) {
+      throw StateError('这篇日记已被删除，无法导出');
+    }
+    return fresh;
+  }
+
+  /// 移动端：导出单篇（.md + assets/）到用户经 SAF 选中的目录；返回是否完成。
+  Future<bool> exportCurrentToSaf(Entry entry) async {
+    await flushNow();
+    final fresh = _requireFreshEntry(entry);
+    final staging = await _createExportStagingDir('entry');
+    try {
+      await markdownIo.exportEntry(fresh, staging.path);
+      return await _safDirectoryExporter(staging.path, title: '选择导出位置');
+    } finally {
+      await _cleanupStagingDir(staging);
+    }
+  }
+
+  /// 移动端：把单篇导出成 .md 后调起系统分享面板；返回是否已调起分享。
+  Future<bool> shareCurrentEntry(Entry entry) async {
+    await flushNow();
+    final fresh = _requireFreshEntry(entry);
+    final staging = await _createExportStagingDir('share');
+    try {
+      final mdPath = await markdownIo.exportEntry(fresh, staging.path);
+      final subject = fresh.title.trim().isEmpty
+          ? 'MDiary 导出'
+          : fresh.title.trim();
+      return await _systemFileSharer(
+        mdPath,
+        mimeType: 'text/markdown',
+        subject: subject,
+      );
+    } finally {
+      await _cleanupStagingDir(staging);
+    }
+  }
+
+  /// 移动端：批量导出多篇到同一 SAF 目录；返回成功导出的篇数（取消为 0）。
+  Future<int> exportEntriesToSaf(Iterable<Entry> entries) async {
+    await flushNow();
+    final staging = await _createExportStagingDir('batch');
+    try {
+      var count = 0;
+      for (final entry in entries) {
+        final fresh = entryRepo.findById(entry.id);
+        if (fresh == null || fresh.isDeleted) continue;
+        await markdownIo.exportEntry(fresh, staging.path);
+        count++;
+      }
+      if (count == 0) return 0;
+      final ok = await _safDirectoryExporter(staging.path, title: '选择导出位置');
+      return ok ? count : 0;
+    } finally {
+      await _cleanupStagingDir(staging);
+    }
+  }
+
   Future<String?> exportCurrent(Entry entry) async {
     final dir = await pickDirectory(title: '选择导出目录');
     if (dir == null) return null;
     await flushNow();
     // 条目可能已被删除（回收站或别处）：不能拿内存里的旧对象导出「幽灵内容」。
-    final fresh = entryRepo.findById(entry.id);
-    if (fresh == null || fresh.isDeleted) {
-      throw StateError('这篇日记已被删除，无法导出');
-    }
+    final fresh = _requireFreshEntry(entry);
     return markdownIo.exportEntry(fresh, dir);
   }
 
@@ -2450,6 +2536,20 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }
 
   Future<ExportResult?> exportLibrary() async {
+    if (isMobilePlatform()) {
+      // Android/iOS 的目录选择器返回 content:// 树 URI，file_picker 的 toFilePath
+      // 不可用；先在沙盒暂存里生成 zip，再经原生 SAF 拷进用户选的目录。
+      await flushNow();
+      final staging = await _createExportStagingDir('library');
+      try {
+        final result = await markdownIo.exportZip(staging.path);
+        final ok = await _safDirectoryExporter(staging.path, title: '选择整库导出位置');
+        if (!ok) return null;
+        return result;
+      } finally {
+        await _cleanupStagingDir(staging);
+      }
+    }
     final dir = await pickDirectory(title: '选择导出位置（生成 .zip 压缩包）');
     if (dir == null) return null;
     await flushNow();
@@ -2457,6 +2557,9 @@ class AppState extends ChangeNotifier implements LibraryHost {
   }
 
   Future<ImportResult?> importLibrary() async {
+    // 从目录导入依赖本地文件路径；移动端 content:// 目录树需原生 SAF 导入通道，
+    // 当前版本在移动端不提供该入口（设置页同步隐藏）。
+    if (isMobilePlatform()) return null;
     final dir = await pickDirectory(title: '选择包含 .md 的目录');
     if (dir == null) return null;
     final result = await markdownIo.importDirectory(dir, deviceId: deviceId);

@@ -476,10 +476,25 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
 
   Future<void> _export() async {
     try {
+      if (isMobilePlatform()) {
+        final ok = await _state.exportCurrentToSaf(widget.entry);
+        if (mounted) _showMessage(ok ? '已导出到所选目录' : '已取消导出');
+        return;
+      }
       final path = await _state.exportCurrent(widget.entry);
       if (path != null && mounted) _showMessage('已导出到 $path');
     } catch (error) {
       if (mounted) _showMessage('导出失败：$error');
+    }
+  }
+
+  Future<void> _shareEntry() async {
+    if (!isMobilePlatform()) return;
+    try {
+      final ok = await _state.shareCurrentEntry(widget.entry);
+      if (mounted) _showMessage(ok ? '已调起系统分享' : '分享未完成');
+    } catch (error) {
+      if (mounted) _showMessage('分享失败：$error');
     }
   }
 
@@ -1097,6 +1112,8 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                           _openHistory();
                         } else if (value == 'export') {
                           _export();
+                        } else if (value == 'share') {
+                          _shareEntry();
                         } else if (value == 'pin') {
                           _state.togglePin(widget.entry);
                         } else if (value == 'delete') {
@@ -1134,8 +1151,14 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                             child: Text('历史版本'),
                           ),
                           const PopupMenuItem<String>(
+                            key: Key('mobile-menu-export'),
                             value: 'export',
                             child: Text('导出为 .md'),
+                          ),
+                          const PopupMenuItem<String>(
+                            key: Key('mobile-menu-share'),
+                            value: 'share',
+                            child: Text('分享 .md'),
                           ),
                           PopupMenuItem<String>(
                             value: 'pin',
@@ -1795,6 +1818,13 @@ class _EntryEditorPageState extends State<EntryEditorPage> {
                   tooltip: '拍照',
                   onPressed: _busy ? null : _takePhoto,
                   icon: const Icon(Icons.photo_camera_outlined),
+                ),
+              if (!childMode)
+                IconButton(
+                  key: const Key('mobile-share-button'),
+                  tooltip: '分享 .md',
+                  onPressed: _busy ? null : _shareEntry,
+                  icon: const Icon(Icons.share_outlined),
                 ),
               IconButton(
                 tooltip: '历史版本',

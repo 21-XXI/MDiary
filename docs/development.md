@@ -186,7 +186,7 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
   pasteboard 贴图、desktop_drop 拖拽、Metal 实测与降级、位置记忆文件；窗口位置记忆未实现（桌面仍用同一套）。
   实机验收项统一登记在 `docs/manual-test-desktop.md`（macOS M1–M19），云端发布门槛/真机验收时打勾回填。
 
-### Android（2026-12-23 起：脚手架入库，Arch 首次 debug APK 构建通过，真机待测）
+### Android（2026-12-23 起：脚手架/移动回落/响应式/触屏四项/SAF 导出与出包脚本，Arch debug/release 构建通过，真机待测）
 
 - 脚手架：`android/` 由 `flutter create --platforms=android --org com.mdiary --project-name mdiary .` 模板而来，
   已定制：应用名 `MDiary`（`AndroidManifest.xml`）、`applicationId` / `namespace` = `com.mdiary.mdiary`（与 macOS
@@ -277,15 +277,46 @@ bash scripts/package_macos.sh --sign "Developer ID Application: …"   # 对外�
     `android_scaffold_test.dart` 扩分享/生物识别/主题守卫；`zen_mode_test.dart` 桌面用例补
     `TargetPlatform.windows` 包装（`flutter_test` 默认 platform 为 android，会走新的移动布局）。
   - 未验证：真机分享目标、相机/相册、指纹面容与设备凭据、软键盘遮挡与手势实测待真机。
-- release 签名：`android/app/build.gradle.kts` 的 release 暂时沿用 debug 签名（能出可安装包），
-  正式分发的 keystore + `key.properties` 待做；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。
-- 静态守卫：`test/android_scaffold_test.dart`（平台中立 4 测）锁住应用名、`INTERNET`/`USE_BIOMETRIC` 权限、
-  包名/版本继承、分享 intent-filter、`FlutterFragmentActivity` + `mdiary/share` 通道、AppCompat 主题、
-  AGP 9.1.1 与 `-Xmx4G` jvmargs、wrapper 入库与 `.metadata` 五平台条目（`flutter create` 曾覆盖 `.metadata`
-  只剩 root+android，已手动补回）。
-- 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档真机触控实测、触摸交互、SAF 导出/分享接收、
-  触屏首发四项（§11.4）真机表现（单测与 Android 编译已过）；release 签名与 release/AAB 构建待做；见
-  `docs/project.md` §11.3/§11.4 与 §12.3 队列。
+- SAF / 系统分享导出（2026-12-23 第六步落地，§11.3）：
+  - `lib/core/mobile_files.dart`：`MobileFilesChannel` 封装 `MethodChannel('mdiary/files')`；
+    `SafDirectoryExporter` / `SystemFileSharer` typedef；`MissingPluginException` / `PlatformException` 静默返回 false。
+  - `AppState` 构造新增可注入 `safDirectoryExporter` / `systemFileSharer`；新增
+    `exportCurrentToSaf(entry)`、`shareCurrentEntry(entry)`、`exportEntriesToSaf(entries)`；暂存目录统一用
+    `<数据根>/.export_staging/<label>_<微秒>`，写完立即递归清理；`exportLibrary()` 移动端先生成 zip 再经 SAF
+    写入所选目录；`importLibrary()` 移动端直接返回 null（设置页同步隐藏「从目录导入 .md」）。桌面端
+    `exportCurrent` / `exportEntriesToDirectory` / `exportLibrary` 目录选择链路不变。
+  - 界面：编辑器移动端底部栏新增 `mobile-share-button`（分享 .md），编辑工具菜单新增「分享 .md」与
+    「导出为 .md」/多选批量导出/设置页整库导出均按平台走：移动端 SAF、桌面端原文件夹选择；提示语移动端显示
+    「已导出到所选目录」/「已调起系统分享」，不再暴露沙盒暂存路径。
+  - Android 原生：`MainActivity.kt` 注册 `mdiary/files` 通道；`exportDirectory` 用
+    `registerForActivityResult(ActivityResultContracts.StartActivityForResult())` 拉起 `ACTION_OPEN_DOCUMENT_TREE`，
+    后台线程用 `DocumentsContract.createDocument` 递归写入文件/目录（按扩展名给 MIME，含 md/zip/图片）；
+    `shareFile` 把 `.md` 拷进 `cacheDir/share_out/` 后经 `FileProvider.getUriForFile` 生成 `content://` 并调
+    `ACTION_SEND` chooser；`AndroidManifest.xml` 增加 `androidx.core.content.FileProvider`
+    （`${applicationId}.fileprovider`）与 `res/xml/file_paths.xml`（只暴露 `cacheDir/share_out/`）；
+    `build.gradle.kts` 显式依赖 `androidx.core:core:1.13.0`。
+  - release 签名：`android/app/build.gradle.kts` 读取 `rootProject.file("key.properties")`（四项
+    `storeFile/storePassword/keyAlias/keyPassword` 齐全才启用 `signingConfigs.release`，否则回退 debug 签名
+    并打 Gradle 警告）；`android/.gitignore` 已忽略 `key.properties` / `*.jks`。正式 keystore 尚未生成
+    （待用户拍板保管），不得提交入库。
+  - 出包脚本：新增 `scripts/package_android.sh`（Linux / WSL Arch / macOS）：
+    `bash scripts/package_android.sh` 默认构建 release APK + AAB，`--no-aab` 只出 APK，`--skip-build` 复用产物，
+    `--skip-pub-get`，`--require-signing` 缺有效 `key.properties` 直接退出（exit 3）；构建后打印
+    `apksigner verify --print-certs` 与 `aapt2 dump badging`（找不到 build-tools 时给提示跳过），产物拷到
+    `dist/MDiary-<版本>-android.apk` / `.aab`，校验和追加到 `dist/SHA256SUMS.txt`。
+  - 测试：新增平台中立 `test/mobile_files_test.dart`（3 测：exportDirectory/shareFile 参数与异常静默）；
+    `test/mobile_export_test.dart`（8 测：状态层 SAF/分享/批量/整库/桌面回落 5 + 移动界面编辑器/批量/设置 3）；
+    `test/android_scaffold_test.dart` 扩 FileProvider/`mdiary/files`/签名配置/出包脚本守卫。
+  - 未验证：真机 SAF 选择目录、DocumentsProvider 写入同名覆盖/重名行为、系统分享面板目标、release 签名实机
+    安装与升级覆盖；见 `docs/project.md` §11.3 与 §12.3 队列。
+- 静态守卫：`test/android_scaffold_test.dart`（平台中立 5 测）锁住应用名、`INTERNET`/`USE_BIOMETRIC` 权限、
+  包名/版本继承、分享 intent-filter、`FlutterFragmentActivity` + `mdiary/share` 通道、AppCompat/Core 依赖、
+  `FileProvider` + `res/xml/file_paths.xml`、`mdiary/files` 通道与 SAF/分享实现、release 签名配置回退、
+  AGP 9.1.1 与 `-Xmx4G` jvmargs、`scripts/package_android.sh` 关键步骤、wrapper 入库与 `.metadata` 五平台条目
+  （`flutter create` 曾覆盖 `.metadata` 只剩 root+android，已手动补回）。
+- 尚未验证：真机/模拟器安装启动（Arch WSL 无图形真机与模拟器）、响应式三档真机触控实测、触摸交互、
+  SAF 导出/系统分享真机表现、分享接收、触屏首发四项（§11.4）真机表现；正式 release keystore 配置、
+  真机安装与升级覆盖、AAB 上架校验；见 `docs/project.md` §11.3/§11.4 与 §12.3 队列。
 
 ### Linux API Key 存储（libsecret / gnome-keyring）
 

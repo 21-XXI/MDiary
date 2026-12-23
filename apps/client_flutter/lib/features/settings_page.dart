@@ -104,6 +104,7 @@ class SettingsPage extends StatelessWidget {
                           key: ValueKey('ui-font-${state.uiFont}'),
                           initialValue: state.uiFont,
                           isDense: true,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             isDense: true,
                             border: OutlineInputBorder(),
@@ -143,6 +144,7 @@ class SettingsPage extends StatelessWidget {
                                   macos: Platform.isMacOS,
                                 ).keys.first,
                           isDense: true,
+                          isExpanded: true,
                           decoration: const InputDecoration(
                             isDense: true,
                             border: OutlineInputBorder(),
@@ -432,32 +434,37 @@ class SettingsPage extends StatelessWidget {
                   onTap: () async {
                     final result = await state.exportLibrary();
                     if (result != null && context.mounted) {
+                      final location = mobile
+                          ? '所选目录'
+                          : (result.archivePath ?? result.directory);
                       _snack(
                         context,
                         '已导出 ${result.entries} 篇日记'
                         '（附件 ${result.attachments}、子笔记 ${result.notes}）'
-                        '到 ${result.archivePath ?? result.directory}',
+                        '到 $location',
                       );
                     }
                   },
                 ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.file_upload_outlined),
-                  title: const Text('从目录导入 .md'),
-                  subtitle: const Text('递归扫描目录；相同正文 + 日期视为重复并跳过'),
-                  onTap: () async {
-                    final result = await state.importLibrary();
-                    if (result == null || !context.mounted) return;
-                    final errors = result.errors.isEmpty
-                        ? ''
-                        : '，${result.errors.length} 个文件失败';
-                    _snack(
-                      context,
-                      '导入 ${result.imported} 篇，跳过重复 ${result.skipped} 篇$errors',
-                    );
-                  },
-                ),
+                if (!mobile) ...<Widget>[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.file_upload_outlined),
+                    title: const Text('从目录导入 .md'),
+                    subtitle: const Text('递归扫描目录；相同正文 + 日期视为重复并跳过'),
+                    onTap: () async {
+                      final result = await state.importLibrary();
+                      if (result == null || !context.mounted) return;
+                      final errors = result.errors.isEmpty
+                          ? ''
+                          : '，${result.errors.length} 个文件失败';
+                      _snack(
+                        context,
+                        '导入 ${result.imported} 篇，跳过重复 ${result.skipped} 篇$errors',
+                      );
+                    },
+                  ),
+                ],
               ],
             ),
           ),

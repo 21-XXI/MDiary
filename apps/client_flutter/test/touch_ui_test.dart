@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mdiary/app.dart';
 import 'package:mdiary/core/camera_capture.dart';
+import 'package:mdiary/core/mobile_files.dart';
 import 'package:mdiary/core/share_receiver.dart';
 import 'package:mdiary/data/attachment_repository.dart';
 import 'package:mdiary/data/attachment_store.dart';
@@ -105,6 +106,8 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(MobileShareChannel.channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(MobileFilesChannel.channel, null);
     MobileShareChannel.stopListening();
   });
 
@@ -433,8 +436,22 @@ void main() {
       (tester) async {
         final first = await addEntry(state, DateTime(2026, 12, 20), '多选甲');
         final second = await addEntry(state, DateTime(2026, 12, 19), '多选乙');
-        final out = Directory('${tempDir.path}/batch_out')..createSync();
-        nextDirectory = out.path;
+        // 第六步起移动端批量导出走 SAF 通道（mdiary/files），用 mock 捕获原生收到的暂存目录。
+        var safExported = <File>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(MobileFilesChannel.channel, (call) async {
+              if (call.method == 'exportDirectory') {
+                final args = call.arguments as Map<Object?, Object?>;
+                final source = args['sourceDir'] as String;
+                safExported = Directory(source)
+                    .listSync(recursive: true)
+                    .whereType<File>()
+                    .where((file) => file.path.endsWith('.md'))
+                    .toList();
+                return true;
+              }
+              return null;
+            });
         await pumpAt(tester, const Size(360, 720));
 
         await tester.longPress(tileOf('多选甲'));
@@ -472,13 +489,9 @@ void main() {
         await tester.tap(find.byKey(const Key('batch-select-all')));
         await tester.pumpAndSettle();
         await tapAsync(tester, find.byKey(const Key('batch-export')));
-        final exported = out
-            .listSync()
-            .whereType<File>()
-            .where((file) => file.path.endsWith('.md'))
-            .toList();
-        expect(exported.length, greaterThanOrEqualTo(2));
+        expect(safExported.length, greaterThanOrEqualTo(2));
         expect(find.byKey(const Key('entry-selection-bar')), findsNothing);
+        expect(find.textContaining('已导出 2 篇到所选目录'), findsOneWidget);
       },
       skip: skip,
     );

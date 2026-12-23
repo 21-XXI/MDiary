@@ -1059,6 +1059,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _batchExport(AppState state) async {
     final selected = _checkedEntries(state);
     if (selected.isEmpty) return;
+    if (isMobilePlatform()) {
+      // Android 目录树是 SAF content://，先在沙盒暂存导出，再经原生通道写入用户选的目录。
+      try {
+        final count = await state.exportEntriesToSaf(selected);
+        if (!mounted) return;
+        if (count == 0) return;
+        setState(_checkedEntryIds.clear);
+        state.notifyUser('已导出 $count 篇到所选目录');
+      } on Object catch (error) {
+        if (!mounted) return;
+        state.notifyUser('批量导出失败：$error');
+      }
+      return;
+    }
     final dir = await state.pickDirectory(title: '选择批量导出目录');
     if (dir == null || !mounted) return;
     try {

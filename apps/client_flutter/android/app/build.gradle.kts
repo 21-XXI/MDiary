@@ -1,7 +1,27 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// 正式 release 签名从 android/key.properties 读取（已 gitignore，不入库）：
+// storeFile / storePassword / keyAlias / keyPassword。缺省时回退 debug 签名，
+// 仅用于内部安装测试，不能上架应用商店。
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+val hasKeystoreFile = keystorePropertiesFile.exists()
+if (hasKeystoreFile) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+val hasReleaseSigning = hasKeystoreFile &&
+    listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all {
+        !keystoreProperties.getProperty(it).isNullOrBlank()
+    }
+if (hasKeystoreFile && !hasReleaseSigning) {
+    logger.warn("android/key.properties 缺少 storeFile/storePassword/keyAlias/keyPassword，回退 debug 签名")
 }
 
 android {
@@ -30,12 +50,26 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigning) {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                // 相对路径按 android/app 解析；推荐在 key.properties 里写绝对路径。
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // 正式上架/分发前的 release 签名（keystore + key.properties）待做；
-            // 现阶段沿用 debug 签名，保证 `flutter build apk --release` 能出可安装包。
-            // 见 docs/manual-test-desktop.md 与 docs/project.md §11.6 Android 行。
-            signingConfig = signingConfigs.getByName("debug")
+            // 有完整 key.properties 用正式签名；否则回退 debug 签名，保证打包脚本可出测试包。
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
@@ -44,6 +78,8 @@ android {
 // 它通过 androidx.biometric 传递带入 appcompat，这里仍显式声明避免主题资源解析受传递依赖变动影响。
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.1")
+    // 导出系统分享用 androidx.core.content.FileProvider（appcompat 已传递带入，显式声明固定版本）。
+    implementation("androidx.core:core:1.13.0")
 }
 
 kotlin {

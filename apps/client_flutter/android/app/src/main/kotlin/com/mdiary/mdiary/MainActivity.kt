@@ -1,8 +1,13 @@
 package com.mdiary.mdiary
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -15,10 +20,59 @@ import java.io.File
  * - getInitialShare：冷启动时由 Dart 拉取启动 Intent 里的分享内容；
  * - onShare：热启动（singleTop + onNewIntent）时由原生主动推给 Dart。
  * 文本直接回传，content:// 文件流拷进 cacheDir/incoming_share（≤100MB）后回传本地路径。
+ *
+ * MethodChannel("mdiary/files") 负责移动端导出（§11.3）：
+ * - exportDirectory：ACTION_OPEN_DOCUMENT_TREE 选目录后，用 DocumentsContract 递归把
+ *   沙盒暂存目录里的 .md / assets/ / .zip 写入 SAF 目录树；
+ * - shareFile：把导出 .md 拷进 cacheDir/share_out，经 FileProvider 生成 content://，
+ *   调起 ACTION_SEND 系统分享面板。
  */
 class MainActivity : FlutterFragmentActivity() {
     private var shareChannel: MethodChannel? = null
     private var hasInitialShare = false
+
+    private var pendingSafResult: MethodChannel.Result? = null
+    private var pendingSafMode: String? = null
+    private var pendingSafSource: String? = null
+
+    private val safTreeLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { activityResult ->
+        val result = pendingSafResult
+        val mode = pendingSafMode
+        val source = pendingSafSource
+        pendingSafResult = null
+        pendingSafMode = null
+        pendingSafSource = null
+        if (result == null) return@registerForActivityResult
+        val treeUri = activityResult.data?.data
+        if (activityResult.resultCode != Activity.RESULT_OK || treeUri == null) {
+            // 用户取消选择：回 null，由 Dart 侧显示「已取消」。
+            result.success(null)
+            return@registerForActivityResult
+        }
+        try {
+            contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (_: Exception) {
+            // 部分文档提供方不给持久权限，本次写入仍可用临时授权。
+        }
+        Thread {
+            val outcome = try {
+                if (mode == "export" && source != null) {
+                    copyDirectoryToTree(File(source), treeUri)
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread { result.success(outcome) }
+        }.start()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -37,6 +91,73 @@ class MainActivity : FlutterFragmentActivity() {
                     Thread {
                         val shared = extractShare(launchIntent)
                         runOnUiThread { result.success(shared) }
+                    }.start()
+                }
+                else -> result.notImplemented()
+            }
+        }
+        val filesChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            FILES_CHANNEL,
+        )
+        filesChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "exportDirectory" -> {
+                    val source = call.argument<String>("sourceDir")
+                    if (source.isNullOrBlank() || !File(source).isDirectory) {
+                        result.error("INVALID_SOURCE", "sourceDir is not a directory", null)
+                        return@setMethodCallHandler
+                    }
+                    if (pendingSafResult != null) {
+                        result.error("BUSY", "another directory picker is open", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingSafResult = result
+                    pendingSafMode = "export"
+                    pendingSafSource = source
+                    val picker = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                        )
+                    }
+                    try {
+                        safTreeLauncher.launch(picker)
+                    } catch (error: Exception) {
+                        pendingSafResult = null
+                        pendingSafMode = null
+                        pendingSafSource = null
+                        result.error("PICKER_FAILED", error.message, null)
+                    }
+                }
+                "shareFile" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank() || !File(path).isFile) {
+                        result.error("INVALID_FILE", "path is not a file", null)
+                        return@setMethodCallHandler
+                    }
+                    val mimeType = call.argument<String>("mimeType")
+                        ?: "application/octet-stream"
+                    val subject = call.argument<String>("subject")
+                    Thread {
+                        val chooser = try {
+                            buildShareChooser(path, mimeType, subject)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        runOnUiThread {
+                            var ok = false
+                            if (chooser != null) {
+                                try {
+                                    startActivity(chooser)
+                                    ok = true
+                                } catch (_: Exception) {
+                                    ok = false
+                                }
+                            }
+                            result.success(ok)
+                        }
                     }.start()
                 }
                 else -> result.notImplemented()
@@ -146,8 +267,93 @@ class MainActivity : FlutterFragmentActivity() {
         return target.absolutePath
     }
 
+    private fun copyDirectoryToTree(source: File, treeUri: Uri): Boolean {
+        return try {
+            val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+            val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
+            copyDirectoryContents(source, rootUri)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun copyDirectoryContents(source: File, parentUri: Uri): Boolean {
+        val children = source.listFiles() ?: return false
+        for (child in children) {
+            if (child.isDirectory) {
+                val created = DocumentsContract.createDocument(
+                    contentResolver,
+                    parentUri,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    child.name,
+                ) ?: return false
+                if (!copyDirectoryContents(child, created)) return false
+            } else if (child.isFile) {
+                val created = DocumentsContract.createDocument(
+                    contentResolver,
+                    parentUri,
+                    mimeTypeForName(child.name),
+                    child.name,
+                ) ?: return false
+                val output = contentResolver.openOutputStream(created, "w") ?: return false
+                output.use { out ->
+                    child.inputStream().use { input ->
+                        input.copyTo(out, 64 * 1024)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun mimeTypeForName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when (ext) {
+            "md", "markdown" -> "text/markdown"
+            "zip" -> "application/zip"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic" -> "image/heic"
+            "txt" -> "text/plain"
+            "json" -> "application/json"
+            "pdf" -> "application/pdf"
+            else -> MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+    }
+
+    private fun buildShareChooser(path: String, mimeType: String, subject: String?): Intent? {
+        val source = File(path)
+        if (!source.isFile) return null
+        val dir = File(cacheDir, "share_out").apply { mkdirs() }
+        val safeName = source.name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val target = File(dir, safeName)
+        source.inputStream().use { input ->
+            target.outputStream().use { output ->
+                input.copyTo(output, 64 * 1024)
+            }
+        }
+        val uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            target,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType
+            putExtra(Intent.EXTRA_STREAM, uri)
+            if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, "分享导出文件").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     companion object {
         private const val SHARE_CHANNEL = "mdiary/share"
+        private const val FILES_CHANNEL = "mdiary/files"
         private const val MAX_SHARE_BYTES = 100L * 1024 * 1024
     }
 }

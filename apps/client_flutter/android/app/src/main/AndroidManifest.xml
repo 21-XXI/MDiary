@@ -41,6 +41,16 @@
                 <data android:mimeType="*/*"/>
             </intent-filter>
         </activity>
+        <!-- 移动端导出经系统分享发送 .md：FileProvider 只暴露 cacheDir/share_out/。 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
